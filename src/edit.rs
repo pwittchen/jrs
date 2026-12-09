@@ -312,11 +312,17 @@ impl<'a> Doc<'a> {
     /// The line declaring `key` in `sec`, if any.
     fn entry(&self, sec: &Section, target: &Target) -> Result<Option<Found<'_>>> {
         let mut found = None;
-        for i in sec.header + 1..sec.end {
+        for (i, line) in self
+            .lines
+            .iter()
+            .enumerate()
+            .take(sec.end)
+            .skip(sec.header + 1)
+        {
             let Kind::Entry {
                 pair: Some(pair),
                 multi_line,
-            } = &self.lines[i].kind
+            } = &line.kind
             else {
                 continue;
             };

@@ -196,7 +196,7 @@ fn takes_path(arg: &Arg) -> bool {
 
 /// Help text on one line: every shell here shows a description as one row.
 fn one_line(text: Option<&clap::builder::StyledStr>) -> String {
-    let text = text.map(ToString::to_string).unwrap_or_default();
+    let text = text.map_or_default(ToString::to_string);
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 

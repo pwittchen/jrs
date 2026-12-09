@@ -380,12 +380,11 @@ fn read_catalog(root: &Path, report: &mut Report) -> Catalog {
     let versions: BTreeMap<String, String> = table
         .get("versions")
         .and_then(|v| v.as_table())
-        .map(|t| {
+        .map_or_default(|t| {
             t.iter()
                 .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string())))
                 .collect()
-        })
-        .unwrap_or_default();
+        });
 
     let mut entries = BTreeMap::new();
     let libraries = table.get("libraries").and_then(|v| v.as_table());

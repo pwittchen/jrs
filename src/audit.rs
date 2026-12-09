@@ -229,8 +229,7 @@ type Page = (Vec<String>, Option<String>);
 fn page_of(result: &Json) -> Page {
     let ids = result
         .get("vulns")
-        .map(Json::items)
-        .unwrap_or_default()
+        .map_or_default(Json::items)
         .iter()
         .filter_map(|v| v.get("id").and_then(Json::as_str))
         .map(str::to_string)
@@ -272,8 +271,7 @@ fn parse_advisory(text: &str, package: &str) -> std::result::Result<Advisory, St
         .to_string();
     let strings = |key: &str| -> Vec<String> {
         doc.get(key)
-            .map(Json::items)
-            .unwrap_or_default()
+            .map_or_default(Json::items)
             .iter()
             .filter_map(Json::as_str)
             .map(str::to_string)
@@ -296,7 +294,7 @@ fn parse_advisory(text: &str, package: &str) -> std::result::Result<Advisory, St
         .and_then(Json::as_str)
         .map(str::to_ascii_lowercase);
     let mut fixed: Vec<String> = Vec::new();
-    for affected in doc.get("affected").map(Json::items).unwrap_or_default() {
+    for affected in doc.get("affected").map_or_default(Json::items) {
         let Some(p) = affected.get("package") else {
             continue;
         };
@@ -305,8 +303,8 @@ fn parse_advisory(text: &str, package: &str) -> std::result::Result<Advisory, St
         if ecosystem != Some("Maven") || name != Some(package) {
             continue;
         }
-        for range in affected.get("ranges").map(Json::items).unwrap_or_default() {
-            for event in range.get("events").map(Json::items).unwrap_or_default() {
+        for range in affected.get("ranges").map_or_default(Json::items) {
+            for event in range.get("events").map_or_default(Json::items) {
                 if let Some(v) = event.get("fixed").and_then(Json::as_str)
                     && !fixed.iter().any(|f| f == v)
                 {

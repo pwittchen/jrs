@@ -165,7 +165,7 @@ fn maven_workspace(root: &Path, pom_path: &Path) -> Result<Option<WorkspaceMigra
     // The aggregator's own <dependencyManagement>, when it is the members'
     // parent: its versions go in the root's [managed] once.
     let managed: Vec<(String, String, String)> = crate::resolve::pom::effective(&[pom])
-        .map(|effective| {
+        .map_or_default(|effective| {
             effective
                 .managed
                 .iter()
@@ -176,8 +176,7 @@ fn maven_workspace(root: &Path, pom_path: &Path) -> Result<Option<WorkspaceMigra
                         .then(|| (ga.group.clone(), ga.artifact.clone(), version))
                 })
                 .collect()
-        })
-        .unwrap_or_default();
+        });
     Ok(Some(finish(
         Source::Maven,
         pom_path,
@@ -341,8 +340,7 @@ fn link_maven_siblings(members: &mut [(String, Migration)], report: &mut Report)
                 let (group, artifact) = coordinates
                     .iter()
                     .find(|(_, _, _, name)| *name == module.name)
-                    .map(|(g, a, _, _)| (g.clone(), a.clone()))
-                    .unwrap_or_default();
+                    .map_or_default(|(g, a, _, _)| (g.clone(), a.clone()));
                 let written = format!("{group}:{artifact} (");
                 migration
                     .report

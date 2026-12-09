@@ -50,15 +50,13 @@ impl Metadata {
         Ok(Metadata {
             release: text(versioning, "release"),
             latest: text(versioning, "latest"),
-            versions: versioning
-                .map(|v| {
-                    v.list("versions", "version")
-                        .into_iter()
-                        .map(|e| e.text.trim().to_string())
-                        .filter(|s| !s.is_empty())
-                        .collect()
-                })
-                .unwrap_or_default(),
+            versions: versioning.map_or_default(|v| {
+                v.list("versions", "version")
+                    .into_iter()
+                    .map(|e| e.text.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            }),
             snapshot: snapshot.and_then(|s| {
                 Some((
                     s.text_of("timestamp")?.to_string(),
@@ -68,20 +66,18 @@ impl Metadata {
             local_copy: snapshot
                 .and_then(|s| s.text_of("localCopy"))
                 .is_some_and(|v| v == "true"),
-            snapshot_versions: versioning
-                .map(|v| {
-                    v.list("snapshotVersions", "snapshotVersion")
-                        .into_iter()
-                        .filter_map(|s| {
-                            Some(SnapshotVersion {
-                                classifier: s.text_of("classifier").map(str::to_string),
-                                extension: s.text_of("extension")?.to_string(),
-                                value: s.text_of("value")?.to_string(),
-                            })
+            snapshot_versions: versioning.map_or_default(|v| {
+                v.list("snapshotVersions", "snapshotVersion")
+                    .into_iter()
+                    .filter_map(|s| {
+                        Some(SnapshotVersion {
+                            classifier: s.text_of("classifier").map(str::to_string),
+                            extension: s.text_of("extension")?.to_string(),
+                            value: s.text_of("value")?.to_string(),
                         })
-                        .collect()
-                })
-                .unwrap_or_default(),
+                    })
+                    .collect()
+            }),
         })
     }
 

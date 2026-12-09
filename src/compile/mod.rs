@@ -213,8 +213,7 @@ impl CompileUnit {
                     .modified()
                     .ok()
                     .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map(|d| d.as_nanos())
-                    .unwrap_or_default();
+                    .map_or_default(|d| d.as_nanos());
                 let _ = writeln!(s, "jar {} {modified}", meta.len());
             }
         }

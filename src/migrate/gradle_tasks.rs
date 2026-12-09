@@ -426,8 +426,7 @@ pub(super) fn declaration(head: &str) -> Option<(String, Result<Header, String>)
         let rest = rest.strip_prefix(|c: char| c.is_whitespace())?.trim_start();
         let name = identifier(rest)?;
         let entries = bracketed(rest[name.len()..].trim_start())
-            .map(|(args, _)| split_top(args, ','))
-            .unwrap_or_default();
+            .map_or_default(|(args, _)| split_top(args, ','));
         (name.to_string(), entries)
     };
     let mut header = Header::default();
@@ -1530,7 +1529,7 @@ fn read_ties(
         } else if is_custom && !rest.is_empty() {
             reconfigured.push((target.clone(), stmt.head.clone()));
         }
-        for inner in stmt.block.as_deref().map(statements).unwrap_or_default() {
+        for inner in stmt.block.as_deref().map_or_default(statements) {
             match relation(&inner.head) {
                 Some((rel, arg)) if inner.block.is_none() => found.push((
                     rel,

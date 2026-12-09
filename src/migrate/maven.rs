@@ -535,16 +535,13 @@ fn read_proguard(pom: &Pom, out: &mut Manifest, report: &mut Report) {
     else {
         return;
     };
-    let options: Vec<String> = config
-        .child("options")
-        .map(|opts| {
-            opts.children
-                .iter()
-                .map(|o| o.text.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect()
-        })
-        .unwrap_or_default();
+    let options: Vec<String> = config.child("options").map_or_default(|opts| {
+        opts.children
+            .iter()
+            .map(|o| o.text.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect()
+    });
     match config.text_of("proguardVersion") {
         Some(version) => {
             report.migrated(format!("obfuscate.version = {version}"));
@@ -950,10 +947,7 @@ fn read_exec(pom: &Pom, effective: &Effective, out: &mut Manifest, report: &mut 
             ) {
                 Ok(task) => {
                     let name = task.def.name.clone();
-                    let hooked = task
-                        .hook
-                        .map(|h| format!(", run by hooks.{h}"))
-                        .unwrap_or_default();
+                    let hooked = task.hook.map_or_default(|h| format!(", run by hooks.{h}"));
                     report.migrated(format!(
                         "exec-maven-plugin execution {what} → [tasks.{name}]{hooked}"
                     ));
@@ -1594,8 +1588,7 @@ fn checkstyle_jars(
     let mut version = None;
     let mut dependencies = Vec::new();
     for d in plugin_element(pom, "maven-checkstyle-plugin")
-        .map(|p| p.list("dependencies", "dependency"))
-        .unwrap_or_default()
+        .map_or_default(|p| p.list("dependencies", "dependency"))
     {
         let field = |name: &str| {
             d.text_of(name)
@@ -1667,7 +1660,7 @@ fn checkstyle_scan(
         }
     }
     let mut excludes = Vec::new();
-    for pattern in get("excludes").map(list).unwrap_or_default() {
+    for pattern in get("excludes").map_or_default(list) {
         excludes.push(super::checks::ant_exclusion(&pattern).ok_or_else(|| {
             format!("its <excludes> `{pattern}` does not translate into a Checkstyle `-x` pattern")
         })?);
@@ -1844,14 +1837,12 @@ fn read_checkers(
             Some(v) if v.starts_with("7.") => v,
             _ => Tool::Pmd.default_version().to_string(),
         };
-        let rulesets: Vec<String> = config("maven-pmd-plugin")
-            .map(|c| {
-                c.list("rulesets", "ruleset")
-                    .into_iter()
-                    .map(|r| strip_basedir(&r.text))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let rulesets: Vec<String> = config("maven-pmd-plugin").map_or_default(|c| {
+            c.list("rulesets", "ruleset")
+                .into_iter()
+                .map(|r| strip_basedir(&r.text))
+                .collect()
+        });
         if rulesets.is_empty() {
             report.review(
                 "plugin maven-pmd-plugin — its default rule set is the plugin's own; the task \

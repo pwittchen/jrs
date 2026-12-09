@@ -783,17 +783,14 @@ impl Session<'_> {
                 dirs.push(entry.clone());
                 let _ = writeln!(settings, "dir {}", entry.display());
             } else {
-                let stamp = std::fs::metadata(entry)
-                    .ok()
-                    .map(|m| {
-                        let modified = m
-                            .modified()
-                            .ok()
-                            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                            .map_or(0, |d| d.as_nanos());
-                        format!("{} {modified}", m.len())
-                    })
-                    .unwrap_or_default();
+                let stamp = std::fs::metadata(entry).ok().map_or_default(|m| {
+                    let modified = m
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map_or(0, |d| d.as_nanos());
+                    format!("{} {modified}", m.len())
+                });
                 let _ = writeln!(settings, "jar {} {stamp}", entry.display());
             }
         }

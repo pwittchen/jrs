@@ -58,8 +58,7 @@ impl Element {
     #[must_use]
     pub fn list<'a>(&'a self, plural: &str, singular: &'a str) -> Vec<&'a Element> {
         self.child(plural)
-            .map(|c| c.children_named(singular).collect())
-            .unwrap_or_default()
+            .map_or_default(|c| c.children_named(singular).collect())
     }
 }
 
@@ -271,8 +270,7 @@ impl Pom {
             properties: read_properties(&root),
             dependency_management: root
                 .path(&["dependencyManagement"])
-                .map(read_dependencies)
-                .unwrap_or_default(),
+                .map_or_default(read_dependencies),
             dependencies: read_dependencies(&root),
             repositories: read_repositories(&root),
             modules: root
@@ -314,14 +312,12 @@ impl Pom {
 }
 
 fn read_properties(root: &Element) -> BTreeMap<String, String> {
-    root.child("properties")
-        .map(|p| {
-            p.children
-                .iter()
-                .map(|c| (c.name.clone(), c.text.trim().to_string()))
-                .collect()
-        })
-        .unwrap_or_default()
+    root.child("properties").map_or_default(|p| {
+        p.children
+            .iter()
+            .map(|c| (c.name.clone(), c.text.trim().to_string()))
+            .collect()
+    })
 }
 
 fn read_dependencies(parent: &Element) -> Vec<PomDependency> {

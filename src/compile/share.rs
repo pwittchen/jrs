@@ -999,17 +999,14 @@ fn key(home: &Path, toolchain: &Toolchain, tool: &str, classpath: &[PathBuf]) ->
     let mut s = format!("{}\n{}\n{tool}\n", home.display(), toolchain.version);
     for entry in std::iter::once(home.join("lib").join("modules")).chain(classpath.iter().cloned())
     {
-        let (size, modified) = std::fs::metadata(&entry)
-            .ok()
-            .map(|m| {
-                let modified = m
-                    .modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                    .map_or(0, |d| d.as_nanos());
-                (m.len(), modified)
-            })
-            .unwrap_or_default();
+        let (size, modified) = std::fs::metadata(&entry).ok().map_or_default(|m| {
+            let modified = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos());
+            (m.len(), modified)
+        });
         let _ = writeln!(s, "{} {size} {modified}", entry.display());
     }
     sha256_hex(s.as_bytes())[..16].to_string()

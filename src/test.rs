@@ -77,8 +77,7 @@ pub fn launcher_coordinate(manifest: &Manifest, resolution: &Resolution) -> Resu
         if d.is_managed() {
             resolution
                 .get(&Ga::new(&d.group, &d.artifact))
-                .map(|p| p.coord.version.clone())
-                .unwrap_or_default()
+                .map_or_default(|p| p.coord.version.clone())
         } else {
             d.version.clone()
         }

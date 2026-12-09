@@ -43,8 +43,7 @@ pub fn jvm_variant(module: &[u8], coord: &Coord) -> Result<Option<Coord>, String
     let doc = Json::parse(text)?;
     let jvm = |usage: &str| {
         doc.get("variants")
-            .map(Json::items)
-            .unwrap_or_default()
+            .map_or_default(Json::items)
             .iter()
             .find(|variant| {
                 let attribute = |name: &str| {
@@ -88,8 +87,7 @@ pub fn ships_jar(module: &[u8], coord: &Coord) -> Result<bool, String> {
     let jar = coord.file_name("jar");
     Ok(doc
         .get("variants")
-        .map(Json::items)
-        .unwrap_or_default()
+        .map_or_default(Json::items)
         .iter()
         .any(|variant| {
             let attribute = |name: &str| {
@@ -103,8 +101,7 @@ pub fn ships_jar(module: &[u8], coord: &Coord) -> Result<bool, String> {
                 && variant.get("available-at").is_none()
                 && variant
                     .get("files")
-                    .map(Json::items)
-                    .unwrap_or_default()
+                    .map_or_default(Json::items)
                     .iter()
                     .any(|f| f.get("name").and_then(Json::as_str) == Some(jar.as_str()))
         }))

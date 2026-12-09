@@ -625,7 +625,7 @@ impl Tracker {
                 && (index.upstream == "-") == tracked.is_empty()
                 && unit.output_dir.is_dir()
         });
-        let known = previous.as_ref().map(Index::by_path).unwrap_or_default();
+        let known = previous.as_ref().map_or_default(Index::by_path);
         // A clean tree has every source to read and hash, each apart from
         // the others.
         let current = unit

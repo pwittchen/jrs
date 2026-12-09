@@ -408,13 +408,12 @@ fn read_gas(table: &toml::Table, key: &str) -> Vec<Ga> {
     table
         .get(key)
         .and_then(|v| v.as_array())
-        .map(|a| {
+        .map_or_default(|a| {
             a.iter()
                 .filter_map(|v| v.as_str())
                 .filter_map(Ga::parse)
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 fn render_gas(gas: &[Ga]) -> String {

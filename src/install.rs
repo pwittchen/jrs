@@ -312,8 +312,7 @@ pub fn local_metadata(
 ) -> Result<Vec<u8>> {
     let mut versions = existing
         .and_then(|bytes| Metadata::parse(bytes).ok())
-        .map(|m| m.versions)
-        .unwrap_or_default();
+        .map_or_default(|m| m.versions);
     if !versions.iter().any(|v| v == version) {
         versions.push(version.to_string());
     }

@@ -643,8 +643,7 @@ pub(super) fn delegate(
     for block in blocks {
         let (task_inputs, task_outputs) = block
             .as_deref()
-            .map(|b| declared_files(b, &paths.within(b)))
-            .unwrap_or_default();
+            .map_or_default(|b| declared_files(b, &paths.within(b)));
         every_task_says &= !task_inputs.is_empty() && !task_outputs.is_empty();
         for path in task_inputs {
             if !inputs.contains(&path) {

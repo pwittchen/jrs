@@ -227,8 +227,7 @@ fn edges(manifest: &Manifest, node: &TaskRef) -> Vec<Step> {
     match node {
         TaskRef::Task(name) => manifest
             .task(name)
-            .map(|t| t.depends_on.iter().map(|d| (d.clone(), None)).collect())
-            .unwrap_or_default(),
+            .map_or_default(|t| t.depends_on.iter().map(|d| (d.clone(), None)).collect()),
         // Another member's task is checked with the workspace.
         TaskRef::Member { .. } => Vec::new(),
         TaskRef::Builtin(b) => b
@@ -1319,12 +1318,10 @@ fn task_path(ctx: &Context<'_>) -> OsString {
         .toolchain
         .java
         .parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_default();
+        .map_or_default(Path::to_path_buf);
     let rest = ctx
         .path
-        .map(|p| std::env::split_paths(p).collect::<Vec<_>>())
-        .unwrap_or_default();
+        .map_or_default(|p| std::env::split_paths(p).collect::<Vec<_>>());
     std::env::join_paths(std::iter::once(bin).chain(rest)).unwrap_or_default()
 }
 
@@ -1376,8 +1373,7 @@ fn environment(
             .java
             .parent()
             .and_then(Path::parent)
-            .map(Path::to_path_buf)
-            .unwrap_or_default()
+            .map_or_default(Path::to_path_buf)
     });
     let target = static_target(manifest);
     let mut env: Vec<(String, OsString)> = vec![
@@ -1504,8 +1500,7 @@ fn stamp(path: &Path) -> Option<(u64, u128)> {
         .modified()
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_nanos())
-        .unwrap_or_default();
+        .map_or_default(|d| d.as_nanos());
     Some((meta.len(), modified))
 }
 

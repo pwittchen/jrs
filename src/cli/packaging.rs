@@ -47,8 +47,7 @@ impl Session<'_> {
         for (agent, jar) in wanted.iter().zip(jars) {
             let name = jar
                 .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
+                .map_or_default(|n| n.to_string_lossy().into_owned());
             let group = agent.ga().group;
             let file = if let (JavaAgent::Graph(_), Some(lib_dir)) = (agent, lib_dir) {
                 // `copy_libraries` prefixes a file name two groups share.
@@ -184,8 +183,7 @@ impl Session<'_> {
                         .packages
                         .iter()
                         .find(|p| p.jar.as_ref() == Some(jar))
-                        .map(|p| p.coord.group.clone())
-                        .unwrap_or_default();
+                        .map_or_default(|p| p.coord.group.clone());
                     (group, jar.clone())
                 })
                 .collect();

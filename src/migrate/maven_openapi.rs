@@ -507,8 +507,7 @@ fn read_build_helper(pom: &Pom, generated: &[String], report: &mut Report) -> bo
         }
         for source in execution
             .child("configuration")
-            .map(|c| c.list("sources", "source"))
-            .unwrap_or_default()
+            .map_or_default(|c| c.list("sources", "source"))
         {
             sources.push(source.text.trim().to_string());
         }
