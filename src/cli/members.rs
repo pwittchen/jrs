@@ -493,14 +493,31 @@ impl<'a> Driver<'a> {
 
     /// Build `members` that have not built yet, as [`Driver::at_once`] runs
     /// work.
+    ///
+    /// A member of a cycle compiles against the others' classes as they are,
+    /// and the first round may find some not compiled yet. A failed member is
+    /// therefore retried while another member it depends on built in the
+    /// meantime; when nothing is left to retry, the first failure is the
+    /// command's.
     fn build_all(&self, members: &[usize]) -> Result<()> {
-        let todo: Vec<usize> = members
+        let mut pending: Vec<usize> = members
             .iter()
             .copied()
             .filter(|i| !self.is_built(*i))
             .collect();
-        self.at_once(&todo, &|session| session.build().map(|_| ()))?;
-        Ok(())
+        loop {
+            if pending.is_empty() {
+                return Ok(());
+            }
+            let result = self
+                .at_once(&pending, &|session| session.build().map(|_| ()))
+                .map(|_| ());
+            let built_any = pending.iter().any(|i| self.is_built(*i));
+            pending.retain(|i| !self.is_built(*i));
+            if !built_any {
+                return result;
+            }
+        }
     }
 
     /// Run `work` — a build, and whatever the command does with a member

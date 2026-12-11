@@ -545,19 +545,10 @@ impl<'a> Session<'a> {
         self.hook(Hook::PreCompile)?;
         let generated = task::generated(&self.manifest, Hook::PreCompile)?;
         let sources = project.sources(Unit::Main, &generated.sources)?;
-        // A member with no sources but resources (a pack of configs, an app
-        // with only a jar's worth of files) still builds: its resources are
-        // copied, and there is nothing to compile. So does one whose only
-        // sources are its tests, as Gradle allows.
-        let has_tests = project.roots(Unit::Test).iter().any(|root| root.is_dir());
-        if sources.is_empty() && !self.manifest.resource_path().is_dir() && !has_tests {
-            return Err(JrsError::build(format!(
-                "no source files under {}\n\n\
-                 check `project.source-dir` in {}, or run `jrs init` to scaffold one",
-                display_roots(&project.roots(Unit::Main)),
-                self.manifest.path.display()
-            )));
-        }
+        // A member with nothing to build still builds: an aggregator with no
+        // sources of its own, a pack of resources, a module that holds only
+        // tests (Gradle allows all three). Its resources are copied, and
+        // there is nothing to compile.
 
         // No sources at all (a module that holds only tests, as Gradle
         // allows): there is nothing to compile, and an empty unit would
