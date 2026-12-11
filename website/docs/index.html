@@ -2873,7 +2873,9 @@ api = { path = "../api" }
   <code>[dependencies]</code> (with <code>compile-only</code> or <code>runtime-only</code> if
   needed) or <code>[dev-dependencies]</code>. Its classes go where its jar would, and its own
   dependencies come with it, as a jar's transitive ones do. Members that depend on each other in a
-  cycle are an error that names the cycle. A change to a member recompiles the members that depend
+  cycle are a warning that names the cycle, not an error: as Gradle builds them, each project
+  compiles separately against the others' classes, and jrs builds the members of one cycle in
+  declaration order. A change to a member recompiles the members that depend
   on it only when it changes what they can see — a method's body leaves them fresh — and then
   only their sources that use a class whose API changed; <code>jrs test</code> runs the tests a
   change reaches, across members.

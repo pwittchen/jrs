@@ -1507,7 +1507,11 @@ api = { path = "../api" }
   `project.name`, in `[dependencies]` (with `compile-only` or `runtime-only` if
   needed) or `[dev-dependencies]`. Its classes go where its jar would, and its
   own dependencies come with it, as a jar's transitive ones do. Members that
-  depend on each other in a cycle are an error that names the cycle.
+  depend on each other in a cycle are a warning that names the cycle, not an
+  error: as Gradle builds them, each project compiles separately against the
+  others' classes, and jrs builds the members of one cycle in declaration
+  order. A build is only as consistent as that: a member compiled before the
+  one it uses sees the other's previous classes.
 - **One lockfile.** `jrs.lock` lives at the root and pins one version of every
   library for every member: the workspace is resolved once. Two members that
   declare one library at two versions get the first one's, with a warning.

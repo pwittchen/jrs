@@ -305,8 +305,8 @@ fn one_lockfile_pins_one_version_for_every_member() {
 }
 
 #[test]
-fn what_cannot_be_a_workspace_is_refused_with_a_reason() {
-    let scratch = Scratch::new("ws-errors");
+fn a_member_cycle_is_a_warning_not_an_error() {
+    let scratch = Scratch::new("ws-cycle");
     scratch.write("c/jrs.toml", "[workspace]\nmembers = [\"x\", \"y\"]\n");
     scratch.write(
         "c/x/jrs.toml",
@@ -316,9 +316,22 @@ fn what_cannot_be_a_workspace_is_refused_with_a_reason() {
         "c/y/jrs.toml",
         "[project]\nname = \"y\"\nversion = \"1\"\n[dependencies]\nx = { path = \"../x\" }\n",
     );
+    // Both members have sources, so the cycle is the only thing to report:
+    // it is a warning, and each member compiles against the other's classes.
+    scratch.write("c/x/src/main/java/X.java", "public class X {}\n");
+    scratch.write("c/y/src/main/java/Y.java", "public class Y {}\n");
     let (code, _, err) = jrs(&scratch, &scratch.join("c"), &["build"]);
-    assert_eq!(code, 2, "{err}");
-    assert!(err.contains("in a cycle: x → y → x"), "{err}");
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        err.contains("depend on each other in a cycle: x → y → x")
+            || err.contains("`x → y → x` depend on each other in a cycle"),
+        "{err}"
+    );
+}
+
+#[test]
+fn what_cannot_be_a_workspace_is_refused_with_a_reason() {
+    let scratch = Scratch::new("ws-errors");
 
     // A path dependency outside a workspace has nothing to build it from.
     scratch.write(

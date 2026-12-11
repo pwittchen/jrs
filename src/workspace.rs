@@ -164,9 +164,8 @@ impl Workspace {
     ///
     /// [`JrsError::Manifest`] when `[workspace]` is malformed, a member's
     /// directory is outside the root or holds no `jrs.toml`, a member has a
-    /// `[workspace]` of its own, two members share a name, a `path`
-    /// dependency names no member or names one by another name, or the
-    /// members depend on each other in a cycle; as for
+    /// `[workspace]` of its own, two members share a name, or a `path`
+    /// dependency names no member or names one by another name; as for
     /// [`Manifest::from_table`] for any member's manifest.
     #[allow(
         clippy::too_many_lines,
@@ -304,7 +303,13 @@ impl Workspace {
         for (member, modules) in members.iter_mut().zip(edges) {
             member.modules = modules;
         }
-        let order = build_order(&members)?;
+        for cycle in cycles(&members) {
+            warnings.push(format!(
+                "the members `{cycle}` depend on each other in a cycle; they are built in \
+                 declaration order, each against the others' classes as Gradle builds them"
+            ));
+        }
+        let order = build_order(&members);
         check_member_tasks(&members)?;
         let name = members
             .iter()
@@ -1019,60 +1024,117 @@ fn check_member_tasks(members: &[Member]) -> Result<()> {
     Ok(())
 }
 
-/// The members in build order, or the cycle that prevents one.
-fn build_order(members: &[Member]) -> Result<Vec<usize>> {
-    // Depth-first, so that a cycle can be named as the path it is.
+/// The members in build order.
+///
+/// A cycle of `path` dependencies is not an error: Gradle and Maven accept
+/// one, and so does jrs, because each member compiles separately against the
+/// others' classes, as each Gradle project does. The members of one strongly
+/// connected component are ordered together, by declaration, and a component
+/// comes after every component it depends on. That order always exists, even
+/// when the members' own graph has a cycle; [`cycles`] names those.
+fn build_order(members: &[Member]) -> Vec<usize> {
+    // Tarjan pops a component only after every component it depends on, so
+    // the components come out in build order already.
+    let mut order = Vec::with_capacity(members.len());
+    for component in components(members) {
+        order.extend(component);
+    }
+    order
+}
+
+/// The strongly connected components of the members' graph, each sorted by
+/// declaration, in reverse build order (Tarjan's): a component comes before
+/// the components that depend on it. A member with no cycle is a component
+/// of one.
+fn components(members: &[Member]) -> Vec<Vec<usize>> {
+    #[allow(clippy::too_many_arguments)]
     fn visit(
         i: usize,
         members: &[Member],
-        state: &mut [u8],
+        state: &mut [usize],
+        low: &mut [usize],
         stack: &mut Vec<usize>,
-    ) -> std::result::Result<(), Vec<usize>> {
-        match state[i] {
-            2 => return Ok(()),
-            1 => {
-                let at = stack.iter().position(|s| *s == i).unwrap_or(0);
-                let mut cycle = stack[at..].to_vec();
-                cycle.push(i);
-                return Err(cycle);
-            }
-            _ => {}
-        }
-        state[i] = 1;
+        on_stack: &mut [bool],
+        next: &mut usize,
+        components: &mut Vec<Vec<usize>>,
+    ) {
+        state[i] = *next;
+        low[i] = *next;
+        *next += 1;
         stack.push(i);
+        on_stack[i] = true;
         for (up, _) in &members[i].modules {
-            visit(*up, members, state, stack)?;
+            if state[*up] == usize::MAX {
+                visit(*up, members, state, low, stack, on_stack, next, components);
+                low[i] = low[i].min(low[*up]);
+            } else if on_stack[*up] {
+                low[i] = low[i].min(state[*up]);
+            }
         }
-        stack.pop();
-        state[i] = 2;
-        Ok(())
+        if low[i] == state[i] {
+            let mut component = Vec::new();
+            while let Some(top) = stack.pop() {
+                on_stack[top] = false;
+                component.push(top);
+                if top == i {
+                    break;
+                }
+            }
+            component.sort_unstable();
+            components.push(component);
+        }
     }
-    let mut state = vec![0u8; members.len()];
+    let mut state = vec![usize::MAX; members.len()];
+    let mut low = vec![0; members.len()];
+    let mut on_stack = vec![false; members.len()];
+    let mut components = Vec::new();
+    let mut next = 0;
     for i in 0..members.len() {
-        if let Err(cycle) = visit(i, members, &mut state, &mut Vec::new()) {
-            let names: Vec<&str> = cycle
+        if state[i] == usize::MAX {
+            visit(
+                i,
+                members,
+                &mut state,
+                &mut low,
+                &mut Vec::new(),
+                &mut on_stack,
+                &mut next,
+                &mut components,
+            );
+        }
+    }
+    components
+}
+
+/// The members that depend on each other in a cycle, one per component,
+/// each named as a path through it: `a → b → a`. Empty when the graph is
+/// acyclic.
+#[must_use]
+pub fn cycles(members: &[Member]) -> Vec<String> {
+    components(members)
+        .into_iter()
+        .filter(|c| c.len() > 1)
+        .map(|component| {
+            let mut path = vec![component[0]];
+            while let Some(&last) = path.last() {
+                let next = members[last]
+                    .modules
+                    .iter()
+                    .map(|(up, _)| *up)
+                    .find(|up| component.contains(up) && !path.contains(up));
+                match next {
+                    Some(next) => path.push(next),
+                    None => break,
+                }
+            }
+            let names: Vec<&str> = path
                 .iter()
+                .chain(std::iter::once(&component[0]))
                 .map(|i| members[*i].manifest.name.as_str())
                 .collect();
-            return Err(JrsError::manifest(format!(
-                "the workspace's members depend on each other in a cycle: {}\n\n\
-                 a member's classes are compiled before any member that depends on them, \
-                 so the members cannot depend on each other both ways",
-                names.join(" → ")
-            )));
-        }
-    }
-    // Kahn's algorithm, taking the earliest declared member that is ready.
-    let mut done: Vec<bool> = vec![false; members.len()];
-    let mut order = Vec::with_capacity(members.len());
-    while order.len() < members.len() {
-        let next = (0..members.len())
-            .find(|i| !done[*i] && members[*i].modules.iter().all(|(up, _)| done[*up]))
-            .unwrap_or(0);
-        done[next] = true;
-        order.push(next);
-    }
-    Ok(order)
+            names.join(" → ")
+        })
+        .collect()
 }
 
 /// Merge the root's shared tables into a member's, the member's own keys
@@ -1300,7 +1362,7 @@ mod tests {
     }
 
     #[test]
-    fn a_cycle_is_named() {
+    fn a_cycle_is_named_and_still_ordered() {
         let tree = Tree::new("cycle");
         tree.write("jrs.toml", "[workspace]\nmembers = ['a', 'b']\n")
             .write(
@@ -1311,8 +1373,19 @@ mod tests {
                 "b/jrs.toml",
                 &member("b", "[dependencies]\na = { path = '../a' }\n"),
             );
-        let message = tree.load().unwrap_err().to_string();
-        assert!(message.contains("a → b → a"), "{message}");
+        let ws = tree.load().unwrap();
+        assert!(
+            ws.warnings.iter().any(|w| w.contains("a → b → a")),
+            "{:?}",
+            ws.warnings
+        );
+        let names: Vec<&str> = ws
+            .order
+            .iter()
+            .map(|i| ws.members[*i].manifest.name.as_str())
+            .collect();
+        assert_eq!(names, ["a", "b"]);
+        assert_eq!(ws.upstream(1).len(), 1, "b still sees a's classes");
     }
 
     #[test]
