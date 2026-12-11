@@ -545,7 +545,12 @@ impl<'a> Session<'a> {
         self.hook(Hook::PreCompile)?;
         let generated = task::generated(&self.manifest, Hook::PreCompile)?;
         let sources = project.sources(Unit::Main, &generated.sources)?;
-        if sources.is_empty() {
+        // A member with no sources but resources (a pack of configs, an app
+        // with only a jar's worth of files) still builds: its resources are
+        // copied, and there is nothing to compile. So does one whose only
+        // sources are its tests, as Gradle allows.
+        let has_tests = project.roots(Unit::Test).iter().any(|root| root.is_dir());
+        if sources.is_empty() && !self.manifest.resource_path().is_dir() && !has_tests {
             return Err(JrsError::build(format!(
                 "no source files under {}\n\n\
                  check `project.source-dir` in {}, or run `jrs init` to scaffold one",
@@ -554,53 +559,63 @@ impl<'a> Session<'a> {
             )));
         }
 
-        let unit = self.main_unit(&sources, &resolution)?;
-
-        let checking = Instant::now();
-        if self.cache_use == CacheUse::Verify {
-            compile::forget(&unit);
-        }
-        let stale = compile::is_stale(&unit)?;
-        let outcome = if stale && let Some(outcome) = compile::restore(&unit, self.ui)? {
-            self.ui.phase(
-                "Restored",
-                format!(
-                    "{} v{} (from the build cache)",
-                    self.manifest.name, self.manifest.version
-                ),
-            );
-            self.timings.since("compile main (restored)", checking);
-            outcome
-        } else if stale {
-            self.ui.phase(
-                "Compiling",
-                format!(
-                    "{} v{} ({})",
-                    self.manifest.name,
-                    self.manifest.version,
-                    sources.describe("source files")
-                ),
-            );
-            if unit.sources.iter().any(|s| is_java(s)) {
-                self.train_javac(&toolchain, false);
-            }
-            let scope = self
-                .ui
-                .spinner("Compiling", sources.describe("source files"));
-            let mut steps = Vec::new();
-            let result = compile::compile_timed(&toolchain, &unit, self.ui, &mut steps);
-            scope.finish();
-            self.record_steps("main", &steps);
-            let outcome = result?;
-            self.report_recompiled(&unit, &outcome);
-            outcome
-        } else {
+        // No sources at all (a module that holds only tests, as Gradle
+        // allows): there is nothing to compile, and an empty unit would
+        // only report itself stale.
+        let outcome = if sources.is_empty() {
             self.ui.phase(
                 "Fresh",
                 format!("{} v{}", self.manifest.name, self.manifest.version),
             );
-            self.timings.since("compile main (fresh)", checking);
             compile::Outcome::UpToDate
+        } else {
+            let unit = self.main_unit(&sources, &resolution)?;
+            let checking = Instant::now();
+            if self.cache_use == CacheUse::Verify {
+                compile::forget(&unit);
+            }
+            let stale = compile::is_stale(&unit)?;
+            if stale && let Some(outcome) = compile::restore(&unit, self.ui)? {
+                self.ui.phase(
+                    "Restored",
+                    format!(
+                        "{} v{} (from the build cache)",
+                        self.manifest.name, self.manifest.version
+                    ),
+                );
+                self.timings.since("compile main (restored)", checking);
+                outcome
+            } else if stale {
+                self.ui.phase(
+                    "Compiling",
+                    format!(
+                        "{} v{} ({})",
+                        self.manifest.name,
+                        self.manifest.version,
+                        sources.describe("source files")
+                    ),
+                );
+                if unit.sources.iter().any(|s| is_java(s)) {
+                    self.train_javac(&toolchain, false);
+                }
+                let scope = self
+                    .ui
+                    .spinner("Compiling", sources.describe("source files"));
+                let mut steps = Vec::new();
+                let result = compile::compile_timed(&toolchain, &unit, self.ui, &mut steps);
+                scope.finish();
+                self.record_steps("main", &steps);
+                let outcome = result?;
+                self.report_recompiled(&unit, &outcome);
+                outcome
+            } else {
+                self.ui.phase(
+                    "Fresh",
+                    format!("{} v{}", self.manifest.name, self.manifest.version),
+                );
+                self.timings.since("compile main (fresh)", checking);
+                compile::Outcome::UpToDate
+            }
         };
 
         let syncing = Instant::now();
