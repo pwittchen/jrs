@@ -456,6 +456,26 @@ impl<'a> Driver<'a> {
         self.build_all(&upstream)
     }
 
+    /// Whether `a` and `b` depend on each other: both reach the other.
+    fn cyclic(&self, a: usize, b: usize) -> bool {
+        let reaches = |from: usize, to: usize| {
+            let mut seen = HashSet::new();
+            let mut queue = vec![from];
+            while let Some(i) = queue.pop() {
+                for (up, _) in &self.workspace.members[i].modules {
+                    if *up == to {
+                        return true;
+                    }
+                    if seen.insert(*up) {
+                        queue.push(*up);
+                    }
+                }
+            }
+            false
+        };
+        a != b && reaches(a, b) && reaches(b, a)
+    }
+
     /// How many members may build at once: `--jobs`, or one when a member's
     /// task runs in another member's session, which lives on one thread.
     fn parallel_jobs(&self) -> usize {
@@ -608,6 +628,12 @@ impl<'a> Driver<'a> {
                     .upstream(*i)
                     .into_iter()
                     .filter_map(|(u, _)| todo.iter().position(|t| *t == u))
+                    // Work that is not a build (tests) waits for a member
+                    // only when the order can reach it acyclicly: the
+                    // members of one cycle wait for each other's sources,
+                    // which built already, not for each other's tests,
+                    // which would deadlock.
+                    .filter(|u| !independent || !self.cyclic(*i, todo[*u]))
                     .collect()
             })
             .collect();
