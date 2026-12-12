@@ -1404,7 +1404,8 @@ const FAKE_LAUNCHER: &str = "package org.junit.platform.console;\n\n\
     public final class ConsoleLauncher {\n    private ConsoleLauncher() {}\n\n    \
     public static void main(String[] args) {\n        \
     System.out.println(\"agent=\" + System.getProperty(\"jrs.agent\")\n            \
-    + \" greeting=\" + System.getenv(\"GREETING\"));\n        \
+    + \" greeting=\" + System.getenv(\"GREETING\")\n            \
+    + \" cwd=\" + java.nio.file.Path.of(\"\").toAbsolutePath().getFileName());\n        \
     System.out.println(\"[         1 tests found           ]\");\n        \
     System.out.println(\"[         1 tests successful      ]\");\n        \
     System.out.println(\"[         0 tests failed          ]\");\n    }\n}\n";
@@ -1422,6 +1423,7 @@ cwd = "work"
 [test]
 java-agents = ["org.example.agents:marker-agent"]
 env = { GREETING = "tests of {project.name}" }
+cwd = "work"
 
 [dependencies]
 "org.example.agents:marker-agent" = "1.0"
@@ -1557,10 +1559,31 @@ fn run_and_test_load_their_agents_and_get_their_environment() {
     let (code, stdout, stderr) = app.jrs(&["test"]);
     assert_eq!(code, 0, "{stderr}");
     assert!(
-        stdout.contains("agent=marker 1.0 greeting=tests of agents"),
+        stdout.contains("agent=marker 1.0 greeting=tests of agents cwd=work"),
         "{stdout}"
     );
     assert!(stderr.contains("1 tests, 1 passed"), "{stderr}");
+}
+
+#[test]
+fn a_suite_runs_in_its_own_cwd() {
+    let toolchain = require_jdk!();
+    let scratch = Scratch::new("suite-cwd");
+    let tables = format!(
+        "{AGENT_TABLES}\n[test.suites.e2e]\ntest-dir = \"src/e2e/java\"\n\
+         cwd = \"work\"\nenv = {{ GREETING = \"suite\" }}\n"
+    );
+    let app = agent_project(&scratch, &toolchain, &tables);
+    scratch.write(
+        "app/src/e2e/java/com/example/E2eTest.java",
+        "package com.example;\n\nclass E2eTest {}\n",
+    );
+    let (code, stdout, stderr) = app.jrs(&["test", "--suite", "e2e"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stdout.contains("agent=marker 1.0 greeting=suite cwd=work"),
+        "{stdout}"
+    );
 }
 
 #[test]

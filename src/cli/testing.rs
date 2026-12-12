@@ -152,10 +152,11 @@ impl Session<'_> {
                 )
             }
         };
-        let (jvm_args, env, forks, retries, section) = match suite {
+        let (jvm_args, env, cwd, forks, retries, section) = match suite {
             None => (
                 &self.manifest.test.jvm_args,
                 &self.manifest.test.env,
+                self.manifest.test.cwd.as_ref(),
                 self.manifest.test.forks(),
                 self.manifest.test.retries,
                 "test".to_string(),
@@ -163,6 +164,7 @@ impl Session<'_> {
             Some(s) => (
                 &s.jvm_args,
                 &s.env,
+                s.cwd.as_ref(),
                 s.forks(),
                 s.retries,
                 format!("test.suites.{}", s.name),
@@ -214,7 +216,7 @@ impl Session<'_> {
             ascii: self.ui.glyphs().charset == ui::Charset::Ascii,
             launcher_version: launcher.version.clone(),
             work_dir: project.work_dir(),
-            environment: self.jvm_environment(&section, env, None)?,
+            environment: self.jvm_environment(&section, env, cwd)?,
             unique_ids: Vec::new(),
             classes: Vec::new(),
             fail_fast: args.fail_fast,
@@ -543,6 +545,9 @@ impl Session<'_> {
         for (key, value) in &run.environment.vars {
             let _ = writeln!(text, "env {key}={}", cache.relative(value));
         }
+        if let Some(cwd) = &run.environment.cwd {
+            let _ = writeln!(text, "cwd {}", cache.relative(&cwd.display().to_string()));
+        }
         for entry in &run.classpath {
             let shown = cache.relative(&entry.display().to_string());
             if entry.is_dir() {
@@ -776,6 +781,9 @@ impl Session<'_> {
         );
         for (key, value) in &run.environment.vars {
             let _ = writeln!(settings, "env {key}={value}");
+        }
+        if let Some(cwd) = &run.environment.cwd {
+            let _ = writeln!(settings, "cwd {}", cwd.display());
         }
         let mut dirs = Vec::new();
         for entry in &run.classpath {

@@ -2549,8 +2549,7 @@ the conventional declarative subset, and is explicit about the fact:
   become `groups` (§8.7). `groups` are exclusive, so a plain `content { }` block
   gets a review line. Module, version and exclude filters are reported.
 - `environment` and `workingDir` on the `run` and `test` tasks, when literal
-  (→ `run.env`, `run.cwd`, `test.env`; a `workingDir` on `test` is reported,
-  as there is no `test.cwd`). A `-javaagent:` in `jvmArgs` is a path into
+  (→ `run.env`, `run.cwd`, `test.env`, `test.cwd`). A `-javaagent:` in `jvmArgs` is a path into
   Gradle's cache and is reported, except Mockito's recipe, which becomes
   `test.java-agents = ["org.mockito:mockito-core"]`.
 - `maxParallelForks` on the `test` task, when literal → `test.forks`, `1`

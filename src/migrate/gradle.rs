@@ -3867,6 +3867,11 @@ application {
         assert_eq!(m.run.cwd.as_ref().unwrap().raw, "work");
         assert_eq!(env(&m.test.env), [("TZ".to_string(), "UTC".to_string())]);
         assert_eq!(
+            m.test.cwd.as_ref().unwrap().raw,
+            "build/tmp",
+            "a test workingDir is test.cwd now, not dropped"
+        );
+        assert_eq!(
             m.test.java_agents,
             vec![crate::manifest::JavaAgent::Graph(Ga::new(
                 "org.mockito",
@@ -3882,7 +3887,14 @@ application {
         let skipped = migration.report.not_migrated.join("\n");
         assert!(skipped.contains("HOME_DIR"), "{skipped}");
         assert!(skipped.contains("JRS_MODE"), "{skipped}");
-        assert!(skipped.contains("no `test.cwd`"), "{skipped}");
+        assert!(
+            migration
+                .report
+                .needs_review
+                .join("\n")
+                .contains("test.cwd"),
+            "build/ is flagged, as for run.cwd"
+        );
 
         // The manifest this writes is one jrs reads back the same.
         let again =

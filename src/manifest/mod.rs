@@ -352,6 +352,9 @@ pub struct TestConfig {
     pub java_agents: Vec<JavaAgent>,
     /// Added to the environment the test JVM inherits, in declaration order.
     pub env: Vec<(String, Template)>,
+    /// `test.cwd`: the directory the test JVM runs in, relative to the root.
+    /// `None` keeps jrs's own working directory, as `run.cwd` does.
+    pub cwd: Option<Template>,
     /// `test.retries`: how many times a failed test is run again before it
     /// counts as failed. One that passes on a retry is reported as flaky.
     pub retries: u32,
@@ -407,6 +410,8 @@ pub struct TestSuite {
     pub jvm_args: Vec<String>,
     /// Added to the environment the suite's JVM inherits.
     pub env: Vec<(String, Template)>,
+    /// `test.suites.<name>.cwd`, instead of `test.cwd`.
+    pub cwd: Option<Template>,
     /// As `test.retries` and `test.forks`, for this suite; `0` when unset.
     pub retries: u32,
     pub forks: u32,
