@@ -345,6 +345,88 @@ fn what_cannot_be_a_workspace_is_refused_with_a_reason() {
     assert!(err.contains("not in a workspace"), "{err}");
 }
 
+/// A cycle through a runtime-only or a test dependency is not a compile cycle:
+/// neither edge is compiled against, so Gradle builds both ways, and so does jrs.
+#[test]
+fn cycles_through_runtime_and_test_edges_build() {
+    let _toolchain = require_jdk!();
+    let scratch = Scratch::new("ws-noncompile-cycles");
+    scratch.write(
+        "c/jrs.toml",
+        "[workspace]\nmembers = [\"agg\", \"lib\"]\n\n[java]\nsource = 17\n",
+    );
+    scratch.write(
+        "c/agg/jrs.toml",
+        "[project]\nname = \"agg\"\nversion = \"1\"\nmain-class = \"demo.agg.Main\"\n\n\
+         [dependencies]\nlib = { path = \"../lib\", runtime-only = true }\n",
+    );
+    scratch.write(
+        "c/agg/src/main/java/demo/agg/Main.java",
+        "package demo.agg;\nimport java.util.ServiceLoader;\n\npublic class Main {\n\
+         public static void main(String[] args) {\n\
+             for (Svc svc : ServiceLoader.load(Svc.class)) { System.out.println(svc.message()); break; }\n\
+         }\n}\n",
+    );
+    scratch.write(
+        "c/agg/src/main/java/demo/agg/Svc.java",
+        "package demo.agg;\n\npublic interface Svc {\n    String message();\n}\n",
+    );
+    scratch.write(
+        "c/agg/src/main/java/demo/agg/Marker.java",
+        "package demo.agg;\n\npublic class Marker {\n\
+         public static String value() { return \"agg\"; }\n}\n",
+    );
+    scratch.write(
+        "c/lib/jrs.toml",
+        "[project]\nname = \"lib\"\nversion = \"1\"\n\n[dependencies]\nagg = { path = \"../agg\" }\n",
+    );
+    scratch.write(
+        "c/lib/src/main/java/demo/lib/Lib.java",
+        "package demo.lib;\n\npublic class Lib implements demo.agg.Svc {\n\
+         public String message() { return demo.agg.Marker.value() + \"+lib\"; }\n}\n",
+    );
+    scratch.write(
+        "c/lib/src/main/resources/META-INF/services/demo.agg.Svc",
+        "demo.lib.Lib\n",
+    );
+    let root = scratch.join("c");
+    let (code, _, err) = jrs(&scratch, &root, &["build"]);
+    assert_eq!(code, 0, "{err}");
+    let (code, out, err) = jrs(&scratch, &root, &["run"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out.trim(), "agg+lib");
+
+    // The dev-dependency mirror: `b` compiles against `a`, and `a`'s tests
+    // against `b`, which is how a module's own tests are usually written.
+    scratch.write(
+        "t/jrs.toml",
+        "[workspace]\nmembers = [\"a\", \"b\"]\n\n[java]\nsource = 17\n",
+    );
+    scratch.write(
+        "t/a/jrs.toml",
+        "[project]\nname = \"a\"\nversion = \"1\"\n\n[dev-dependencies]\nb = { path = \"../b\" }\n",
+    );
+    scratch.write(
+        "t/a/src/main/java/demo/a/A.java",
+        "package demo.a;\n\npublic class A {\n    public static int one() { return 1; }\n}\n",
+    );
+    scratch.write(
+        "t/b/jrs.toml",
+        "[project]\nname = \"b\"\nversion = \"1\"\n\n[dependencies]\na = { path = \"../a\" }\n",
+    );
+    scratch.write(
+        "t/b/src/main/java/demo/b/B.java",
+        "package demo.b;\n\npublic class B {\n    public static int two() { return demo.a.A.one() + 1; }\n}\n",
+    );
+    let (code, _, err) = jrs(&scratch, &scratch.join("t"), &["build"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(scratch.join("t/b/target/classes/demo/b/B.class").is_file());
+    assert!(
+        line_of(&err, "Compiling a v1") < line_of(&err, "Compiling b v1"),
+        "the compile order follows the compile edge:\n{err}"
+    );
+}
+
 #[test]
 fn the_metadata_lists_every_member_with_its_modules() {
     let scratch = Scratch::new("ws-metadata");

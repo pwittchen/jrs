@@ -129,11 +129,14 @@ testing = { path = "../testing" }
   relative to this manifest's. A `path` that ends in `.jar` is still a local
   jar (SPEC §8.8), so the two cannot be confused.
 - `compile-only` and `runtime-only` mean what they mean for a jar. A member
-  named in `[dev-dependencies]` is on the test classpath only.
+  named in `[dev-dependencies]` is on the test classpath only. Neither a
+  `runtime-only` nor a test dependency orders a build: only the members a member
+  compiles against do, so a cycle through one of the others is fine, and Gradle
+  builds it.
 - A path that names no member, or a member by another name, is an error
-  naming both; so is a member that depends on itself, and a cycle, which is
-  named as the path it is: `the workspace's members depend on each other in a
-  cycle: api → core → api`.
+  naming both; so is a member that depends on itself, and a cycle among the
+  members on a compile classpath, which is named as the path it is: `the
+  workspace's members depend on each other in a cycle: api → core → api`.
 - Outside a workspace, a path dependency on a directory is an error: there is
   nothing to build the module from.
 
