@@ -15,8 +15,8 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::error::{IoResultExt, JrsError, Result};
 use crate::manifest::{
-    self, Dependency, Hook, JavaAgent, MANIFEST_FILE, Manifest, ModuleDependency, TaskRef,
-    check_project_group,
+    self, Dependency, Hook, JavaAgent, LOCK_FILE, MANIFEST_FILE, Manifest, ModuleDependency,
+    TaskRef, check_project_group,
 };
 use crate::resolve::coord::Ga;
 use crate::resolve::{Classpath, LocalJar, Resolution, ResolvedPackage};
@@ -77,6 +77,49 @@ pub struct Upstream {
     /// Whether the dependent names it itself, rather than through another
     /// member.
     pub direct: bool,
+}
+
+/// How far a change in one member reaches into the members that depend on
+/// it, which is what a command does with the members it acts on: `jrs
+/// build` needs the classes of the members it compiles against, and `jrs
+/// test` runs against more of them (`--since`, `specs/WORKSPACES.md` §6.5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    /// The members that compile against the changed one: its dependents on
+    /// a compile classpath, `compile-only` ones included, through other
+    /// members that carry it.
+    Build,
+    /// And the members whose jar holds its classes: `runtime-only`
+    /// dependents.
+    Package,
+    /// And the members whose tests run against it: those that name it in
+    /// `[dev-dependencies]`.
+    Test,
+}
+
+impl Reach {
+    /// Whether a member that sees another on `classpath` is reached by a
+    /// change in it.
+    fn takes(self, classpath: Classpath) -> bool {
+        match self {
+            Reach::Build => classpath.compiles(),
+            Reach::Package => classpath != Classpath::Test,
+            Reach::Test => true,
+        }
+    }
+}
+
+/// The members that a set of changed paths selects: [`Workspace::reached`].
+#[derive(Debug, PartialEq, Eq)]
+pub struct Reached {
+    /// The members that own a changed path, in build order; every member
+    /// when `everything`.
+    pub changed: Vec<usize>,
+    /// `changed` and the members a change in them reaches, in build order.
+    pub selected: Vec<usize>,
+    /// The first changed path that belongs to the workspace as a whole
+    /// rather than to one member, which selects every member.
+    pub everything: Option<String>,
 }
 
 /// A member without a `project.group` takes the workspace's: `[workspace]
@@ -385,6 +428,69 @@ impl Workspace {
             .copied()
             .filter(|i| wanted.contains(i))
             .collect()
+    }
+
+    /// The member that owns `path`, a path relative to the root and
+    /// `/`-separated: the one whose directory is the longest prefix of it. A
+    /// root that is a member owns what no other member does.
+    #[must_use]
+    pub fn owner(&self, path: &str) -> Option<usize> {
+        self.members
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| {
+                m.dir == "."
+                    || path
+                        .strip_prefix(m.dir.as_str())
+                        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            })
+            .max_by_key(|(_, m)| (m.dir != ".", m.dir.len()))
+            .map(|(i, _)| i)
+    }
+
+    /// The members that changing `paths` selects, each relative to the root
+    /// and `/`-separated: the members that own them, and the members that a
+    /// change in those reaches along the edges the scheduler orders builds
+    /// by, as far as `reach` says.
+    ///
+    /// A path that is the root's `jrs.toml` or `jrs.lock`, or that no member
+    /// owns, selects every member: the root's tables are inherited by all of
+    /// them and its lockfile pins what all of them link against, and a file
+    /// outside the members may be anything's input. Selecting more than
+    /// needed costs a build, and selecting less costs a wrong result.
+    #[must_use]
+    pub fn reached(&self, paths: &[String], reach: Reach) -> Reached {
+        let mut changed = vec![false; self.members.len()];
+        for path in paths {
+            let owner = (path != MANIFEST_FILE && path != LOCK_FILE)
+                .then(|| self.owner(path))
+                .flatten();
+            match owner {
+                Some(i) => changed[i] = true,
+                None => {
+                    return Reached {
+                        changed: self.order.clone(),
+                        selected: self.order.clone(),
+                        everything: Some(path.clone()),
+                    };
+                }
+            }
+        }
+        let in_order = |keep: &dyn Fn(usize) -> bool| -> Vec<usize> {
+            self.order.iter().copied().filter(|i| keep(*i)).collect()
+        };
+        let selected = in_order(&|i| {
+            changed[i]
+                || self
+                    .upstream(i)
+                    .iter()
+                    .any(|(up, classpath)| changed[*up] && reach.takes(*classpath))
+        });
+        Reached {
+            changed: in_order(&|i| changed[i]),
+            selected,
+            everything: None,
+        }
     }
 
     /// How many of `members`, which are in build order with what they
@@ -1418,5 +1524,139 @@ mod tests {
         assert_eq!(normalize("./a/b/").unwrap(), "a/b");
         assert!(normalize("../x").is_err());
         assert!(normalize("/x").is_err());
+    }
+
+    fn named<'a>(ws: &'a Workspace, members: &[usize]) -> Vec<&'a str> {
+        members
+            .iter()
+            .map(|i| ws.members[*i].manifest.name.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn a_path_belongs_to_the_member_with_the_longest_directory_prefix() {
+        let tree = Tree::new("owner");
+        tree.write(
+            "jrs.toml",
+            "[workspace]\nmembers = ['libs', 'libs/core', 'libs-extra']\n",
+        )
+        .write("libs/jrs.toml", &member("libs", ""))
+        .write("libs/core/jrs.toml", &member("core", ""))
+        .write("libs-extra/jrs.toml", &member("extra", ""));
+        let ws = tree.load().unwrap();
+        let owner = |path: &str| ws.owner(path).map(|i| ws.members[i].manifest.name.as_str());
+        assert_eq!(owner("libs/core/src/A.java"), Some("core"));
+        assert_eq!(owner("libs/README.md"), Some("libs"));
+        assert_eq!(owner("libs"), Some("libs"));
+        assert_eq!(
+            owner("libs-extra/B.java"),
+            Some("extra"),
+            "`libs` is a prefix of the name, not of the path"
+        );
+        assert_eq!(owner("docs/a.md"), None);
+        assert_eq!(owner("jrs.toml"), None);
+
+        let beside = ws.reached(&["libs/core/src/A.java".into()], Reach::Test);
+        assert_eq!(named(&ws, &beside.selected), ["core"]);
+    }
+
+    #[test]
+    fn a_root_that_is_a_member_owns_what_no_other_member_does() {
+        let tree = Tree::new("root-member");
+        tree.write(
+            "jrs.toml",
+            "[workspace]\nmembers = ['core']\n[project]\nname = 'root'\nversion = '1'\n",
+        )
+        .write("core/jrs.toml", &member("core", ""));
+        let ws = tree.load().unwrap();
+        let reached = |path: &str| ws.reached(&[path.to_string()], Reach::Test);
+        assert_eq!(named(&ws, &reached("src/Main.java").selected), ["root"]);
+        assert_eq!(named(&ws, &reached("README.md").selected), ["root"]);
+        assert_eq!(named(&ws, &reached("core/A.java").selected), ["core"]);
+        for workspace_wide in ["jrs.toml", "jrs.lock"] {
+            let everything = reached(workspace_wide);
+            assert_eq!(everything.everything.as_deref(), Some(workspace_wide));
+            assert_eq!(everything.selected, ws.order, "{workspace_wide}");
+        }
+        assert_eq!(
+            reached("core/jrs.lock").everything,
+            None,
+            "only the root's lockfile pins the workspace"
+        );
+    }
+
+    /// `core` is depended on by `app` (compile), `shipper` (runtime-only) and
+    /// `suite` (a dev dependency), and those by `deep` (on `app`) and
+    /// `outer` (on `suite`); `tool` stands alone.
+    fn reaching(tree: &Tree) -> Workspace {
+        let on = |name: &str, extra: &str| {
+            format!("[dependencies]\n{name} = {{ path = '../{name}'{extra} }}\n")
+        };
+        tree.write(
+            "jrs.toml",
+            "[workspace]\nmembers = ['core', 'app', 'shipper', 'suite', 'outer', 'deep', 'tool']\n",
+        )
+        .write("core/jrs.toml", &member("core", ""))
+        .write("app/jrs.toml", &member("app", &on("core", "")))
+        .write(
+            "shipper/jrs.toml",
+            &member("shipper", &on("core", ", runtime-only = true")),
+        )
+        .write(
+            "suite/jrs.toml",
+            &member("suite", "[dev-dependencies]\ncore = { path = '../core' }\n"),
+        )
+        .write("outer/jrs.toml", &member("outer", &on("suite", "")))
+        .write("deep/jrs.toml", &member("deep", &on("app", "")))
+        .write("tool/jrs.toml", &member("tool", ""));
+        tree.load().unwrap()
+    }
+
+    #[test]
+    fn a_change_reaches_the_dependents_the_command_depends_on_it_through() {
+        let tree = Tree::new("reach");
+        let ws = reaching(&tree);
+        let core = ["core/src/main/java/A.java".to_string()];
+        let selected = |reach| ws.reached(&core, reach).selected;
+        assert_eq!(
+            named(&ws, &selected(Reach::Build)),
+            ["core", "app", "deep"],
+            "a build compiles against what is on a compile classpath, through `app`"
+        );
+        assert_eq!(
+            named(&ws, &selected(Reach::Package)),
+            ["core", "app", "shipper", "deep"],
+            "a jar carries what is on the runtime classpath"
+        );
+        assert_eq!(
+            named(&ws, &selected(Reach::Test)),
+            ["core", "app", "shipper", "suite", "deep"],
+            "tests run against all of it, but `outer` compiles against `suite` only, \
+             which does not carry its test dependencies"
+        );
+        assert_eq!(ws.reached(&core, Reach::Test).changed, [0]);
+
+        let suite = ["suite/src/test/java/T.java".to_string()];
+        assert_eq!(
+            named(&ws, &ws.reached(&suite, Reach::Build).selected),
+            ["suite", "outer"]
+        );
+        let tool = ["tool/jrs.toml".to_string()];
+        assert_eq!(
+            named(&ws, &ws.reached(&tool, Reach::Test).selected),
+            ["tool"]
+        );
+        assert!(ws.reached(&[], Reach::Test).selected.is_empty());
+    }
+
+    #[test]
+    fn a_file_no_member_owns_selects_every_member() {
+        let tree = Tree::new("everything");
+        let ws = reaching(&tree);
+        for path in ["jrs.toml", "jrs.lock", "docs/design.md", ".github/ci.yml"] {
+            let reached = ws.reached(&["tool/A.java".to_string(), path.to_string()], Reach::Build);
+            assert_eq!(reached.everything.as_deref(), Some(path));
+            assert_eq!(reached.selected, ws.order, "{path}");
+        }
     }
 }

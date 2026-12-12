@@ -224,6 +224,7 @@ own, and a single-module project keeps its lockfile byte for byte.
 | at the root | every member |
 | with `-p <member>` (`--module`, repeatable) | the members named |
 | from inside a member's directory | that member |
+| with `--since <rev>` | the members that changed since a git revision, and those that depend on them (§6.5); not with `-p` |
 
 and, for the commands that build, **the members those depend on**, built
 first. In detail:
@@ -242,6 +243,7 @@ first. In detail:
 | `add`, `remove` | one member: `-p`, the member it is run from, or the root when it is a member; at a pure aggregator's root, without `-p`, it asks which |
 | `update`, `verify`, `fetch`, `outdated`, `licenses`, `audit` | the workspace's graph |
 | `metadata` | §7 |
+| `members` | the members that would be acted on, one name per line in build order (§6.5) |
 
 The `--watch` forms watch the root manifest and every chosen member's and
 upstream member's watched paths, and start over with the workspace as it is
@@ -352,6 +354,64 @@ A thin jar's `Class-Path` names absolute paths, as it always has, so it is
 not reproducible across checkouts; that is why a library under a root
 `--fat` gets the portable layout rather than a thin jar.
 
+### 6.5 Members from a git revision
+
+`--since <rev>` turns a git revision into the members to act on, so that CI
+and developers build and test what a branch changed. `build`, `test`,
+`package`, `install`, `doc` and `jrs members` take it; any other command, `-p`
+or `--watch` beside it, or a project that is not a workspace, is a usage error.
+Like `-p`, it picks the members the command acts on and their upstream members
+are built first, but unlike the working directory it is not narrowed by the
+member the command is run from.
+
+**What changed** (`git::changed_paths`) is every file under the workspace's
+root that differs between the merge base of `<rev>` and `HEAD`, which is what
+`git diff <rev>...HEAD` compares, and the working tree. That is the branch's
+commits, the edits to tracked files not yet committed (staged or not), and the
+untracked files `.gitignore` does not exclude. Renames are not followed, so a
+moved file is its old path and its new one, and a deleted file is the path it
+had. Paths come NUL-separated, so spaces and unusual characters survive.
+Changes outside the workspace's directory are not reported.
+
+**Whose it is.** A path belongs to the member whose directory is its longest
+prefix (`Workspace::owner`); a root that is a member owns what no other
+member does. A member with a changed file is *changed*.
+
+**What it reaches** (`Workspace::reached`). The changed members are selected,
+and so is every member that sees one of them, directly or through another
+member, on a classpath the command cares about. The edges are the ones the
+scheduler orders builds by, with the classpath `Workspace::upstream` gives each
+(§4.2, so a member's `[dev-dependencies]` are not carried to the members that
+depend on it):
+
+| Command | Selects the changed members and those that see one on |
+| --- | --- |
+| `build`, `doc` | the compile classpath: `compile-only` dependencies too, `runtime-only` and `[dev-dependencies]` not |
+| `package`, `install` | also the runtime classpath: `runtime-only` dependencies, whose classes a jar carries |
+| `test` | any classpath, `[dev-dependencies]` too: a dev dependent's tests run against the changed member's classes though they are no build input of it |
+
+`jrs members --for build|package|test` takes the same choice for a list that
+no command asked for; it defaults to `test`, the widest.
+
+**What selects every member.** The root's `jrs.toml`, which members inherit
+the shared tables of and which lists them; the root's `jrs.lock`, which pins
+the one version of each library every member links against; and any file that
+no member's directory holds, since it may be anything's input. A member that is
+deleted, renamed or added changes the root's `jrs.toml`, so these select every
+member that is left. This errs towards running, which is the rule of test
+selection (`compile/impact.rs`) too. Nothing narrows it: a documentation file
+beside the members selects them all.
+
+**Nothing changed** prints `Skipped   no member changed since <rev>, so there
+is nothing to do` and exits `0`, for `build`, `test` and the rest alike;
+`jrs members` prints no names.
+
+**Errors, never a guess.** A `<rev>` git cannot resolve to a commit, a root
+that is not in a git work tree, no `git` on `PATH`, and a `<rev>` that shares
+no ancestor with `HEAD` are usage errors (exit `2`). In a shallow clone that
+is too shallow for the merge base to be there, the message says to fetch more
+history (`git fetch --deepen`, `--unshallow`, or `fetch-depth: 0`).
+
 ## 7. Tooling
 
 `jrs metadata` at a workspace's root prints the **workspace model**:
@@ -456,7 +516,8 @@ nested aggregator, a BOM module, a profile's module, plugin inheritance) and
 - §1.1 and §1.2: a project is one module or a workspace of several; the
   non-goal is narrowed to what §9 keeps out.
 - §4.4: the `version = 3` workspace lockfile.
-- §5.1, §5.2: the commands in a workspace (§6.1), `-p, --module`.
+- §5.1, §5.2: the commands in a workspace (§6.1), `-p, --module`, `--since`
+  and `jrs members` (§6.5).
 - §5.4: the workspace model (§7).
 - §11.2, §11.3: `<modules>` and `include` are migrated (§8).
 - §12: milestone M10.

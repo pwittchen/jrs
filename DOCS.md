@@ -700,6 +700,7 @@ local = { url = "file://~/.m2/repository", groups = ["com.acme"] }
 | `jrs task <name> [--watch] [-- args...]` | Run a task from `jrs.toml`, and whatever it depends on. See [Tasks and hooks](#tasks-and-hooks). |
 | `jrs task --list` | List the tasks, their descriptions and the hooks that run them. |
 | `jrs metadata [--no-deps]` | Print the project model as JSON, for editors and tools. |
+| `jrs members [--for build\|package\|test]` | In a [workspace](#workspaces), print the names of the members a command would act on, one per line, in build order: with `--since <rev>`, those a git revision selects. |
 | `jrs fetch [--sources]` | Download the dependencies into the cache without building, and make the `javac` caches for the project's JDK; with `--sources`, also their `-sources.jar`s. |
 
 `--no-build-cache` on `build`, `test`, `run`, `package`, `install` and `task` leaves the
@@ -725,6 +726,9 @@ Global flags: `-v/--verbose`, `-q/--quiet`, `--offline`, `-j/--jobs <n>`
 (downloads at once, and in a workspace members built at once),
 `--manifest-path <p>`, `-p/--module <name>` (in a [workspace](#workspaces),
 act on that member and the members it depends on; repeatable),
+`--since <rev>` (in a workspace, act on the members that changed since a git
+revision, and those that depend on them; `build`, `test`, `package`, `install`,
+`doc` and `members` only; see [Only what a branch changed](#only-what-a-branch-changed)),
 `--progress <auto|always|never>`, `--color <auto|always|never>`,
 `--charset <auto|unicode|ascii>`.
 
@@ -1574,6 +1578,65 @@ depends-on = ["core:generate"]
 
 The other task runs in its own member, once per command, before this member's
 command reaches it.
+
+### Only what a branch changed
+
+`--since <rev>` selects the members a branch changed, so that CI and a
+developer build and test those and nothing else:
+
+```
+jrs build --since origin/main      # the changed members, and those compiled against them
+jrs test --since origin/main       # those, and the members whose tests run against them
+jrs package --since origin/main    # those, and the members whose jar carries them
+jrs members --since origin/main    # print who that is, one name per line
+```
+
+What changed is every file that differs between the merge base of `<rev>` and
+`HEAD` (`git diff <rev>...HEAD`) and your working tree: what the branch
+committed, what is edited but not committed, and what is untracked and not
+ignored. A rename counts at both ends and a deletion at the path it deleted.
+Files that `.gitignore` names are nobody's change, so keep `target/` in it.
+
+Each changed file belongs to the member whose directory is the longest prefix
+of its path. A change to a member selects it and every member that depends on
+it, through other members too, along the same edges that order a build:
+
+| Command | Also selects the members that |
+| --- | --- |
+| `build`, `doc` | compile against a selected one: it is on their compile classpath, `compile-only` or not |
+| `package`, `install` | also carry it in their jar: depend on it `runtime-only` |
+| `test` | also test against it: name it in `[dev-dependencies]` |
+
+A dev dependency is not a build input, so `build --since` leaves its member
+alone while `test --since` tests it; and a member that compiles against a
+member with a dev dependency does not inherit that dependency. As with `-p`, the
+members the selection depends on are built first, though not tested, packaged
+or installed.
+
+A change to a file that is the whole workspace's rather than one member's
+selects **every member**: the root `jrs.toml`, whose tables members inherit,
+the root `jrs.lock`, which pins what all of them link against, and any file
+under no member's directory. This errs towards running, as test selection does:
+selecting too much costs a build and selecting too little costs a wrong
+result. A member that is deleted or removed from `members` changes the root
+`jrs.toml`, so it selects every member that is left. A root that is a member
+itself owns every file no other member does, other than those two. Changes
+outside the workspace's directory are ignored.
+
+When nothing changed, the command says so and succeeds:
+
+```
+     Skipped no member changed since origin/main, so there is nothing to do
+```
+
+Anything else is an error, never a silent selection of all or none: a revision
+git cannot resolve, a directory that is not in a git work tree, a missing `git`,
+and a shallow clone that holds no common ancestor of `<rev>` and `HEAD`, which
+says to fetch more history (`git fetch --deepen`, `--unshallow`, or
+`fetch-depth: 0` in GitHub Actions). `--since` takes the place of `-p` and of
+the member the command is run from, so it cannot be combined with `-p`; and
+`--watch` and the commands that act on one member do not take it.
+
 [specs/WORKSPACES.md](specs/WORKSPACES.md) has the design.
 
 ## Sharing a library between repositories

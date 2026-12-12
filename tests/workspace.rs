@@ -12,6 +12,16 @@ use common::{FixtureRepo, Scratch};
 
 /// Run the jrs binary against `root` with a cache in `scratch`.
 fn jrs(scratch: &Scratch, root: &Path, args: &[&str]) -> (i32, String, String) {
+    jrs_with(scratch, root, args, &[])
+}
+
+/// [`jrs`], with more of the environment set.
+fn jrs_with(
+    scratch: &Scratch,
+    root: &Path,
+    args: &[&str],
+    env: &[(&str, &Path)],
+) -> (i32, String, String) {
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_jrs"))
         .arg("--manifest-path")
         .arg(root)
@@ -26,6 +36,7 @@ fn jrs(scratch: &Scratch, root: &Path, args: &[&str]) -> (i32, String, String) {
         .args(args)
         .env("JRS_CACHE_DIR", scratch.join("jrs-cache"))
         .env("JRS_CONFIG", scratch.join("no-config.toml"))
+        .envs(env.iter().copied())
         .output()
         .unwrap();
     (
@@ -944,4 +955,532 @@ fn a_workspace_group_must_be_a_group() {
     let (code, _, err) = jrs(&scratch, &root, &["build"]);
     assert_eq!(code, 2, "{err}");
     assert!(err.contains("workspace.group"), "{err}");
+}
+
+macro_rules! require_git {
+    () => {
+        if std::process::Command::new("git")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            eprintln!("SKIPPED {}: no git on PATH", module_path!());
+            return;
+        }
+    };
+}
+
+/// Run git in `dir`, as a committer who needs no configuration, and return
+/// what it printed.
+fn git(dir: &Path, args: &[&str]) -> String {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args([
+            "-c",
+            "user.name=jrs",
+            "-c",
+            "user.email=jrs@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.autocrlf=false",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+/// Everything under `root` committed to a new repository, on `main`.
+fn init_repo(root: &Path) {
+    git(root, &["init", "-q"]);
+    git(root, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+    std::fs::write(root.join(".gitignore"), "target/\n").unwrap();
+    commit_all(root, "base");
+}
+
+fn commit_all(root: &Path, message: &str) {
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-q", "-m", message]);
+}
+
+/// Eight members: `core`; `app`, which depends on it, `shipper`, which
+/// carries it at runtime only, and `suite`, which tests against it; `deep`,
+/// on `app`, and `outer`, on `suite`; `tool`, on nothing; and `spaced`, in a
+/// directory with a space in its name. In a git repository on `main`.
+fn graph(scratch: &Scratch) -> std::path::PathBuf {
+    scratch.write(
+        "ws/jrs.toml",
+        "[workspace]\nmembers = [\"core\", \"app\", \"shipper\", \"suite\", \"outer\", \
+         \"deep\", \"tool\", \"spaced dir\"]\n",
+    );
+    let on = |name: &str, how: &str| format!("{how}\n{name} = {{ path = \"../{name}\" }}\n");
+    let runtime = "[dependencies]\ncore = { path = \"../core\", runtime-only = true }\n";
+    for (dir, name, dependencies) in [
+        ("core", "core", String::new()),
+        ("app", "app", on("core", "[dependencies]")),
+        ("shipper", "shipper", runtime.to_string()),
+        ("suite", "suite", on("core", "[dev-dependencies]")),
+        ("outer", "outer", on("suite", "[dependencies]")),
+        ("deep", "deep", on("app", "[dependencies]")),
+        ("tool", "tool", String::new()),
+        ("spaced dir", "spaced", String::new()),
+    ] {
+        scratch.write(
+            &format!("ws/{dir}/jrs.toml"),
+            &format!("[project]\nname = \"{name}\"\nversion = \"1.0.0\"\n\n{dependencies}"),
+        );
+        scratch.write(
+            &format!("ws/{dir}/src/main/java/demo/{name}/Lib.java"),
+            &format!("package demo.{name};\n\npublic class Lib {{}}\n"),
+        );
+    }
+    let root = scratch.join("ws");
+    init_repo(&root);
+    root
+}
+
+/// The names `jrs members` prints.
+fn listed(scratch: &Scratch, root: &Path, args: &[&str]) -> Vec<String> {
+    let (code, out, err) = jrs(scratch, root, args);
+    assert_eq!(code, 0, "{err}");
+    out.lines().map(str::to_string).collect()
+}
+
+#[test]
+fn since_selects_the_changed_member_and_the_members_the_command_depends_on_it_through() {
+    require_git!();
+    let scratch = Scratch::new("ws-since");
+    let root = graph(&scratch);
+    git(&root, &["checkout", "-q", "-b", "feature"]);
+    scratch.write(
+        "ws/core/src/main/java/demo/core/Lib.java",
+        "package demo.core;\n\npublic class Lib { int changed; }\n",
+    );
+    commit_all(&root, "change core");
+
+    let since = |reach: &str| {
+        listed(
+            &scratch,
+            &root,
+            &["members", "--since", "main", "--for", reach],
+        )
+    };
+    assert_eq!(since("build"), ["core", "app", "deep"]);
+    assert_eq!(
+        since("package"),
+        ["core", "app", "shipper", "deep"],
+        "a runtime-only dependent's jar carries core"
+    );
+    assert_eq!(
+        since("test"),
+        ["core", "app", "shipper", "suite", "deep"],
+        "suite's tests run against core, though it is no build input of suite; outer \
+         compiles against suite, which does not carry that"
+    );
+    assert_eq!(
+        listed(&scratch, &root, &["members", "--since", "main"]),
+        since("test"),
+        "a list is for tests unless it says otherwise"
+    );
+    let (_, _, err) = jrs(&scratch, &root, &["members", "--since", "main"]);
+    assert!(
+        err.contains("main: 1 member changed, 5 of 8 selected"),
+        "{err}"
+    );
+    assert_eq!(listed(&scratch, &root, &["members"]).len(), 8);
+
+    // A dev dependent's own change reaches what compiles against it.
+    scratch.write(
+        "ws/suite/src/main/java/demo/suite/Lib.java",
+        "package demo.suite;\n\npublic class Lib { int changed; }\n",
+    );
+    git(&root, &["checkout", "-q", "main"]);
+    git(&root, &["checkout", "-q", "-b", "other"]);
+    commit_all(&root, "change suite");
+    assert_eq!(
+        listed(
+            &scratch,
+            &root,
+            &["members", "--since", "main", "--for", "build"]
+        ),
+        ["suite", "outer"]
+    );
+}
+
+#[test]
+fn since_counts_the_working_tree_and_every_path_git_names() {
+    require_git!();
+    let scratch = Scratch::new("ws-since-tree");
+    let root = graph(&scratch);
+    git(&root, &["checkout", "-q", "-b", "feature"]);
+    scratch.write(
+        "ws/core/src/main/java/demo/core/Lib.java",
+        "package demo.core;\n\npublic class Lib { int committed; }\n",
+    );
+    commit_all(&root, "change core");
+
+    // Not committed: an edit to a tracked file, a deleted one, a new one that
+    // is staged, and an untracked one in a directory with a space in its name.
+    scratch.write(
+        "ws/tool/src/main/java/demo/tool/Lib.java",
+        "package demo.tool;\n\npublic class Lib { int edited; }\n",
+    );
+    std::fs::remove_file(root.join("outer/src/main/java/demo/outer/Lib.java")).unwrap();
+    scratch.write("ws/shipper/Staged.txt", "staged\n");
+    git(&root, &["add", "shipper/Staged.txt"]);
+    scratch.write("ws/spaced dir/with space.txt", "untracked\n");
+    // Ignored files are nobody's change.
+    scratch.write("ws/suite/target/classes/Ignored.class", "ignored\n");
+
+    assert_eq!(
+        listed(
+            &scratch,
+            &root,
+            &["members", "--since", "main", "--for", "build"]
+        ),
+        ["core", "app", "shipper", "outer", "deep", "tool", "spaced"]
+    );
+}
+
+#[test]
+fn a_rename_changes_the_member_it_left_and_the_one_it_went_to() {
+    require_git!();
+    let scratch = Scratch::new("ws-since-rename");
+    let root = graph(&scratch);
+    git(&root, &["checkout", "-q", "-b", "feature"]);
+    std::fs::create_dir_all(root.join("spaced dir/src/main/java/demo/tool")).unwrap();
+    git(
+        &root,
+        &[
+            "mv",
+            "tool/src/main/java/demo/tool/Lib.java",
+            "spaced dir/src/main/java/demo/tool/Lib.java",
+        ],
+    );
+    commit_all(&root, "move a class");
+    assert_eq!(
+        listed(
+            &scratch,
+            &root,
+            &["members", "--since", "main", "--for", "build"]
+        ),
+        ["tool", "spaced"]
+    );
+}
+
+#[test]
+fn what_belongs_to_the_workspace_and_not_to_a_member_selects_every_member() {
+    require_git!();
+    let scratch = Scratch::new("ws-since-all");
+    let root = graph(&scratch);
+    let all = listed(&scratch, &root, &["members"]);
+    assert_eq!(all.len(), 8);
+
+    for (path, text) in [
+        ("jrs.toml", None),
+        ("jrs.lock", Some("version = 3\n")),
+        ("docs/design.md", Some("outside every member\n")),
+    ] {
+        let file = root.join(path);
+        let before = std::fs::read_to_string(&file).ok();
+        let changed = match text {
+            Some(text) => text.to_string(),
+            None => format!("{}\n# touched\n", before.clone().unwrap()),
+        };
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, changed).unwrap();
+
+        let (code, out, err) = jrs(
+            &scratch,
+            &root,
+            &["members", "--since", "HEAD", "--for", "build"],
+        );
+        assert_eq!(code, 0, "{path}: {err}");
+        assert_eq!(out.lines().collect::<Vec<_>>(), all, "{path}");
+        assert!(
+            err.contains(&format!("`{path}` is the workspace's")),
+            "{err}"
+        );
+
+        match before {
+            Some(before) => std::fs::write(&file, before).unwrap(),
+            None => std::fs::remove_file(&file).unwrap(),
+        }
+    }
+
+    // A member removed from the workspace changes the root's manifest, and
+    // what is left of it all has to be taken again.
+    git(&root, &["checkout", "-q", "-b", "feature"]);
+    git(&root, &["rm", "-rq", "tool"]);
+    scratch.write(
+        "ws/jrs.toml",
+        "[workspace]\nmembers = [\"core\", \"app\", \"shipper\", \"suite\", \"outer\", \
+         \"deep\", \"spaced dir\"]\n",
+    );
+    commit_all(&root, "drop tool");
+    let left = listed(&scratch, &root, &["members", "--since", "main"]);
+    assert_eq!(left.len(), 7);
+    assert!(!left.contains(&"tool".to_string()), "{left:?}");
+}
+
+#[test]
+fn nothing_changed_is_said_and_succeeds() {
+    require_git!();
+    let scratch = Scratch::new("ws-since-none");
+    let root = graph(&scratch);
+    for command in ["build", "test", "package", "install", "doc"] {
+        let (code, out, err) = jrs(&scratch, &root, &[command, "--since", "HEAD"]);
+        assert_eq!(code, 0, "{command}: {err}");
+        assert!(
+            err.contains("no member changed since HEAD, so there is nothing to do"),
+            "{command}: {err}"
+        );
+        assert!(!err.contains("Compiling"), "{command}: {err}");
+        assert_eq!(out, "");
+    }
+    let (code, out, err) = jrs(&scratch, &root, &["members", "--since", "HEAD"]);
+    assert_eq!((code, out.as_str()), (0, ""), "{err}");
+}
+
+#[test]
+fn a_revision_that_cannot_be_used_is_an_error_not_a_guess() {
+    require_git!();
+    let scratch = Scratch::new("ws-since-bad");
+    let root = graph(&scratch);
+    for command in ["members", "build", "test"] {
+        let (code, out, err) = jrs(&scratch, &root, &[command, "--since", "no-such-branch"]);
+        assert_eq!(code, 2, "{command}: {err}");
+        assert!(
+            err.contains("git knows no commit called `no-such-branch`") && err.contains("fetch"),
+            "{command}: {err}"
+        );
+        assert_eq!(out, "", "{command} selected something");
+    }
+
+    // No repository at all.
+    let loose = Scratch::new("ws-since-no-git");
+    let root = workspace(&loose);
+    let ceiling = loose.path.clone();
+    let (code, _, err) = jrs_with(
+        &loose,
+        &root,
+        &["build", "--since", "main"],
+        &[("GIT_CEILING_DIRECTORIES", &ceiling)],
+    );
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("is not in a git work tree"), "{err}");
+}
+
+#[test]
+fn a_shallow_clone_that_cannot_find_the_merge_base_says_to_fetch() {
+    require_git!();
+    let scratch = Scratch::new("ws-since-shallow");
+    let origin = graph(&scratch);
+    git(&origin, &["checkout", "-q", "-b", "feature"]);
+    scratch.write(
+        "ws/core/src/main/java/demo/core/Lib.java",
+        "package demo.core;\n\npublic class Lib { int feature; }\n",
+    );
+    commit_all(&origin, "feature");
+    git(&origin, &["checkout", "-q", "main"]);
+    scratch.write(
+        "ws/tool/src/main/java/demo/tool/Lib.java",
+        "package demo.tool;\n\npublic class Lib { int main; }\n",
+    );
+    commit_all(&origin, "main moves on");
+
+    let clone = scratch.join("clone");
+    let source = origin.display().to_string();
+    let target = clone.display().to_string();
+    git(
+        &scratch.path,
+        &[
+            "clone",
+            "-q",
+            "--no-local",
+            "--depth",
+            "1",
+            "--branch",
+            "feature",
+            "--single-branch",
+            &source,
+            &target,
+        ],
+    );
+    git(
+        &clone,
+        &[
+            "fetch",
+            "-q",
+            "--depth",
+            "1",
+            "origin",
+            "main:refs/remotes/origin/main",
+        ],
+    );
+    let (code, _, err) = jrs(&scratch, &clone, &["members", "--since", "origin/main"]);
+    assert_eq!(code, 2, "{err}");
+    assert!(
+        err.contains("shallow clone") && err.contains("git fetch --unshallow"),
+        "{err}"
+    );
+
+    git(&clone, &["fetch", "-q", "--unshallow", "origin"]);
+    git(
+        &clone,
+        &["fetch", "-q", "origin", "main:refs/remotes/origin/main"],
+    );
+    assert_eq!(
+        listed(
+            &scratch,
+            &clone,
+            &["members", "--since", "origin/main", "--for", "build"]
+        ),
+        ["core", "app", "deep"],
+        "what the branch changed, not what main did meanwhile"
+    );
+}
+
+#[test]
+fn since_is_refused_where_it_selects_nothing() {
+    require_git!();
+    let scratch = Scratch::new("ws-since-refused");
+    let root = graph(&scratch);
+    let (code, _, err) = jrs(&scratch, &root, &["-p", "core", "build", "--since", "main"]);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("--since") && err.contains("--module"), "{err}");
+    for args in [
+        &["run", "--since", "main"][..],
+        &["classpath", "--since", "main"][..],
+        &["build", "--watch", "--since", "main"][..],
+    ] {
+        let (code, _, err) = jrs(&scratch, &root, args);
+        assert_eq!(code, 2, "{args:?}: {err}");
+        assert!(err.contains("--since"), "{args:?}: {err}");
+    }
+
+    let single = Scratch::new("ws-since-single");
+    single.write("p/jrs.toml", "[project]\nname = \"p\"\nversion = \"1\"\n");
+    let root = single.join("p");
+    for args in [&["build", "--since", "main"][..], &["members"][..]] {
+        let (code, _, err) = jrs(&single, &root, args);
+        assert_eq!(code, 2, "{args:?}: {err}");
+        assert!(err.contains("not in a workspace"), "{args:?}: {err}");
+    }
+}
+
+#[test]
+fn build_and_package_since_act_on_the_selected_members_only() {
+    require_git!();
+    let _toolchain = require_jdk!();
+    let scratch = Scratch::new("ws-since-build");
+    let root = workspace(&scratch);
+    let (code, _, err) = jrs(&scratch, &root, &["build"]);
+    assert_eq!(code, 0, "{err}");
+    init_repo(&root);
+    git(&root, &["checkout", "-q", "-b", "feature"]);
+    bump_mtime();
+    let greeter = root.join("core/src/main/java/demo/core/Greeter.java");
+    let text = std::fs::read_to_string(&greeter).unwrap();
+    std::fs::write(&greeter, text.replace("Hello, ", "Hi, ")).unwrap();
+    commit_all(&root, "change the greeting");
+
+    let (code, _, err) = jrs(&scratch, &root, &["build", "--since", "main"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(err.contains("Compiling core v1.0.0"), "{err}");
+    assert!(err.contains("app v2.0.0"), "{err}");
+    assert!(!err.contains("tool"), "tool did not change: {err}");
+    assert!(err.contains("in 2 modules"), "{err}");
+
+    let (code, _, err) = jrs(&scratch, &root, &["package", "--since", "main"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(root.join("core/target/core-1.0.0.jar").is_file());
+    assert!(root.join("app/target/app-2.0.0.jar").is_file());
+    assert!(
+        !root.join("tool/target/tool-1.0.0.jar").exists(),
+        "tool is not selected"
+    );
+
+    // Nothing left to do against the commit just made.
+    let (code, _, err) = jrs(&scratch, &root, &["build", "--since", "HEAD"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(err.contains("no member changed since HEAD"), "{err}");
+    assert!(!err.contains("core v1.0.0"), "{err}");
+}
+
+#[test]
+fn test_since_tests_a_dev_dependent_that_build_since_leaves_alone() {
+    require_git!();
+    let toolchain = require_jdk!();
+    let scratch = Scratch::new("ws-since-test");
+    let repo = FixtureRepo::new(&scratch);
+    repo.publish_fake_launcher(&scratch, &toolchain);
+    scratch.write(
+        "ws/jrs.toml",
+        &format!(
+            "[workspace]\nmembers = [\"core\", \"suite\", \"tool\"]\n\n[java]\nsource = 17\n\n{}",
+            repo.manifest_section()
+        ),
+    );
+    let launcher = format!(
+        "\"org.junit.platform:junit-platform-console-standalone\" = \"{}\"\n",
+        common::FAKE_LAUNCHER_6
+    );
+    for (name, module) in [
+        ("core", ""),
+        ("suite", "core = { path = \"../core\" }\n"),
+        ("tool", ""),
+    ] {
+        scratch.write(
+            &format!("ws/{name}/jrs.toml"),
+            &format!(
+                "[project]\nname = \"{name}\"\nversion = \"1.0.0\"\n\n\
+                 [dev-dependencies]\n{module}{launcher}"
+            ),
+        );
+        scratch.write(
+            &format!("ws/{name}/src/main/java/demo/{name}/Lib.java"),
+            &format!("package demo.{name};\n\npublic class Lib {{}}\n"),
+        );
+        scratch.write(
+            &format!("ws/{name}/src/test/java/demo/{name}/LibTest.java"),
+            &format!(
+                "package demo.{name};\n\nimport org.junit.jupiter.api.Test;\n\n\
+                 class LibTest {{\n    @Test\n    void meets() {{}}\n}}\n"
+            ),
+        );
+    }
+    let root = scratch.join("ws");
+    let (code, _, err) = jrs(&scratch, &root, &["test", "--all"]);
+    assert_eq!(code, 0, "{err}");
+    init_repo(&root);
+    git(&root, &["checkout", "-q", "-b", "feature"]);
+    bump_mtime();
+    scratch.write(
+        "ws/core/src/main/java/demo/core/Lib.java",
+        "package demo.core;\n\npublic class Lib { int changed; }\n",
+    );
+    commit_all(&root, "change core");
+
+    let (code, _, err) = jrs(&scratch, &root, &["build", "--since", "main"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(err.contains("core v1.0.0"), "{err}");
+    assert!(
+        !err.contains("suite"),
+        "no build input of suite changed: {err}"
+    );
+
+    let (code, _, err) = jrs(&scratch, &root, &["test", "--all", "--since", "main"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(err.contains("core v1.0.0"), "{err}");
+    assert!(err.contains("suite v1.0.0"), "{err}");
+    assert!(!err.contains("tool"), "tool did not change: {err}");
+    assert!(err.contains("in 2 modules"), "{err}");
 }

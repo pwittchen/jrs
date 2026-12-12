@@ -81,7 +81,7 @@ src/
 │   ├── session.rs     Session: one command's state, the build() spine,
 │   │                  dependencies (lockfile, resolution, downloads), tools
 │   ├── members.rs     a workspace's commands: the aggregate session, one Session
-│   │                  per member, build order, -p
+│   │                  per member, build order, -p, --since
 │   ├── run.rs         jrs run: the application's JVM
 │   ├── testing.rs     jrs test: test units, selection, the test cache, JUnit
 │   ├── packaging.rs   jrs package: the jar and its extras
@@ -98,6 +98,7 @@ src/
 │   ├── jdk.rs         jrs jdk, and installing the pinned JDK
 │   └── setup.rs       jrs wrapper, jrs self, jrs completions
 ├── error.rs           JrsError, exit codes
+├── git.rs             the files a git revision changed, by shelling out to git (--since)
 ├── manifest/
 │   ├── mod.rs         the jrs.toml types, and what reads them
 │   ├── parse.rs       each table, hand-parsed, ordered, per-key diagnostics
