@@ -1486,6 +1486,85 @@ fn unknown_language_keys_warn() {
 }
 
 #[test]
+fn per_unit_compiler_args_parse_compose_and_round_trip() {
+    let m = with(
+        "[kotlin]\nversion = '2.4.20'\nkotlinc-args = ['-Xjsr305=strict']\n\
+         main-kotlinc-args = ['-Xexplicit-api=strict']\n\
+         test-kotlinc-args = ['-Xexplicit-api=disable', '-Werror']\n\
+         [scala]\nversion = '3.9.0'\nmain-scalac-args = ['-Wunused:all']\n\
+         [groovy]\nversion = '5.1.2'\ntest-groovyc-args = ['--compile-static']\n",
+    )
+    .unwrap();
+    assert!(m.warnings.is_empty(), "{:?}", m.warnings);
+    let kotlin = m.language(Language::Kotlin).unwrap();
+    assert_eq!(kotlin.compiler_args, ["-Xjsr305=strict"]);
+    assert_eq!(kotlin.main_compiler_args, ["-Xexplicit-api=strict"]);
+    assert_eq!(
+        kotlin.test_compiler_args,
+        ["-Xexplicit-api=disable", "-Werror"]
+    );
+    assert_eq!(
+        kotlin.unit_args(false),
+        ["-Xjsr305=strict", "-Xexplicit-api=strict"],
+        "shared flags first, the main unit's after"
+    );
+    assert_eq!(
+        kotlin.unit_args(true),
+        ["-Xjsr305=strict", "-Xexplicit-api=disable", "-Werror"]
+    );
+    let scala = m.language(Language::Scala).unwrap();
+    assert_eq!(scala.unit_args(false), ["-Wunused:all"]);
+    assert!(scala.unit_args(true).is_empty());
+    let groovy = m.language(Language::Groovy).unwrap();
+    assert!(groovy.unit_args(false).is_empty());
+    assert_eq!(groovy.unit_args(true), ["--compile-static"]);
+
+    let text = m.render(None);
+    assert!(
+        text.contains(
+            "kotlinc-args = [\"-Xjsr305=strict\"]\n\
+             main-kotlinc-args = [\"-Xexplicit-api=strict\"]\n\
+             test-kotlinc-args = [\"-Xexplicit-api=disable\", \"-Werror\"]\n"
+        ),
+        "{text}"
+    );
+    assert!(!text.contains("test-scalac-args"), "{text}");
+    assert!(!text.contains("main-groovyc-args"), "{text}");
+    assert_eq!(parse(&text).unwrap().languages, m.languages);
+}
+
+#[test]
+fn per_unit_compiler_args_belong_to_their_language() {
+    let m = with(
+        "[kotlin]\nversion = '2.4.20'\nmain-scalac-args = ['-x']\ntest-groovyc-args = ['-y']\n",
+    )
+    .unwrap();
+    assert_eq!(m.warnings.len(), 2, "{:?}", m.warnings);
+    assert!(
+        m.warnings[0].contains("`kotlin.main-scalac-args`"),
+        "{:?}",
+        m.warnings
+    );
+    assert!(
+        m.warnings[1].contains("`kotlin.test-groovyc-args`"),
+        "{:?}",
+        m.warnings
+    );
+    let kotlin = m.language(Language::Kotlin).unwrap();
+    assert!(kotlin.unit_args(false).is_empty() && kotlin.unit_args(true).is_empty());
+
+    for key in ["main-kotlinc-args", "test-kotlinc-args"] {
+        let err = with(&format!("[kotlin]\nversion = '2.4.20'\n{key} = '-x'\n"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains(&format!("`kotlin.{key}` must be an array of strings")),
+            "{err}"
+        );
+    }
+}
+
+#[test]
 fn the_runtime_library_is_implied_unless_declared() {
     let m = with("[kotlin]\nversion = '2.4.20'\n[dependencies]\n'g:a' = '1'\n").unwrap();
     let effective: Vec<String> = m

@@ -753,7 +753,8 @@ mod tests {
         let kotlin = manifest("[dependencies]\n'g:a'='1.0'\n[kotlin]\nversion='2.4.20'");
         let newer = manifest("[dependencies]\n'g:a'='1.0'\n[kotlin]\nversion='2.4.21'");
         let flags = manifest(
-            "[dependencies]\n'g:a'='1.0'\n[kotlin]\nversion='2.4.20'\nkotlinc-args=['-x']",
+            "[dependencies]\n'g:a'='1.0'\n[kotlin]\nversion='2.4.20'\nkotlinc-args=['-x']\n\
+             main-kotlinc-args=['-y']\ntest-kotlinc-args=['-z']",
         );
         assert_ne!(manifest_checksum(&java), manifest_checksum(&kotlin));
         assert_ne!(manifest_checksum(&kotlin), manifest_checksum(&newer));

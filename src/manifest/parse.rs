@@ -439,11 +439,15 @@ fn parse_languages(table: &toml::Table, warnings: &mut Vec<String>) -> Result<Ve
     for language in Language::FOREIGN {
         let key = language.key();
         let args_key = language.args_key();
+        let main_args_key = language.main_args_key();
+        let test_args_key = language.test_args_key();
         let mut known = vec![
             "version",
             "source-dir",
             "test-dir",
             args_key.as_str(),
+            main_args_key.as_str(),
+            test_args_key.as_str(),
             "compiler-jvm-args",
         ];
         if language == Language::Kotlin {
@@ -501,6 +505,8 @@ fn parse_languages(table: &toml::Table, warnings: &mut Vec<String>) -> Result<Ve
             source_dir: path_or(t, "source-dir", &format!("src/main/{key}"), key)?,
             test_dir: path_or(t, "test-dir", &format!("src/test/{key}"), key)?,
             compiler_args: string_array(t, &args_key, key)?,
+            main_compiler_args: string_array(t, &main_args_key, key)?,
+            test_compiler_args: string_array(t, &test_args_key, key)?,
             compiler_jvm_args: string_array(t, "compiler-jvm-args", key)?,
             plugins,
             version,

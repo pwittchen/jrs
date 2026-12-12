@@ -753,7 +753,7 @@ impl<'a> Session<'a> {
                     version: config.version.clone(),
                     classpath: tool.resolution.runtime_classpath(),
                     jvm_args: config.compiler_jvm_args.clone(),
-                    extra_args: config.compiler_args.clone(),
+                    extra_args: config.unit_args(label != "main"),
                     plugin_args,
                     module_name: if label == "test" {
                         format!("{name}_test")

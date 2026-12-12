@@ -487,6 +487,87 @@ fn a_mixed_kotlin_project_builds_with_the_real_compiler() {
     );
 }
 
+/// Gradle's `explicitApi()` checks the main sources and not the tests, which
+/// `main-kotlinc-args` does too; the same flag in the shared `kotlinc-args`
+/// fails the tests' every declaration.
+#[test]
+fn explicit_api_mode_checks_only_the_main_sources_with_main_kotlinc_args() {
+    let _toolchain = require_jdk!();
+    let scratch = Scratch::new("net-kotlin-explicit-api");
+    let root = scratch.join("kotlin-api");
+    let manifest = |args: &str| {
+        format!(
+            "[project]\nname = \"kotlin-api\"\nversion = \"1.0.0\"\n\n[java]\nsource = 17\n\n\
+             [kotlin]\nversion = \"2.4.20\"\n{args}\n[dev-dependencies]\n\
+             \"org.junit.jupiter:junit-jupiter\" = \"5.13.4\"\n\
+             \"org.jetbrains.kotlin:kotlin-test-junit5\" = \"2.4.20\"\n"
+        )
+    };
+    let main = |declaration: &str| format!("package com.example\n\n{declaration}\n");
+    write_project(
+        &root,
+        &[
+            (
+                "jrs.toml",
+                manifest("main-kotlinc-args = [\"-Xexplicit-api=strict\"]\n").as_str(),
+            ),
+            (
+                "src/main/kotlin/com/example/Api.kt",
+                main("public fun answer(): Int = 42").as_str(),
+            ),
+            (
+                "src/test/kotlin/com/example/ApiTest.kt",
+                "package com.example\n\nimport kotlin.test.Test\nimport kotlin.test.assertEquals\n\n\
+                 class ApiTest {\n    @Test\n    fun answers() {\n        \
+                 assertEquals(42, answer())\n    }\n}\n",
+            ),
+        ],
+    );
+    let (code, _, stderr) = jrs(&root, &["test"]);
+    assert_eq!(
+        code, 0,
+        "main is strict, the tests need no modifiers: {stderr}"
+    );
+    assert!(stderr.contains("1 passed"), "{stderr}");
+
+    write_project(
+        &root,
+        &[(
+            "src/main/kotlin/com/example/Api.kt",
+            main("fun answer(): Int = 42").as_str(),
+        )],
+    );
+    let (code, stdout, stderr) = jrs(&root, &["build"]);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(
+        format!("{stdout}{stderr}")
+            .to_lowercase()
+            .contains("visibility must be specified in explicit api mode"),
+        "{stdout}{stderr}"
+    );
+
+    write_project(
+        &root,
+        &[
+            (
+                "jrs.toml",
+                manifest("kotlinc-args = [\"-Xexplicit-api=strict\"]\n").as_str(),
+            ),
+            (
+                "src/main/kotlin/com/example/Api.kt",
+                main("public fun answer(): Int = 42").as_str(),
+            ),
+        ],
+    );
+    let (code, stdout, stderr) = jrs(&root, &["test"]);
+    assert_eq!(code, 1, "{stderr}");
+    let output = format!("{stdout}{stderr}").to_lowercase();
+    assert!(
+        output.contains("apitest.kt") && output.contains("explicit api mode"),
+        "shared flags reach the tests: {output}"
+    );
+}
+
 #[test]
 fn java_main_code_with_spock_tests_builds_with_the_real_groovy() {
     let _toolchain = require_jdk!();

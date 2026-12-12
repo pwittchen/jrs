@@ -108,6 +108,20 @@ impl Language {
         format!("{}-args", self.compiler_name())
     }
 
+    /// The key for flags appended to the main unit's compiler alone:
+    /// `main-kotlinc-args`.
+    #[must_use]
+    pub fn main_args_key(self) -> String {
+        format!("main-{}", self.args_key())
+    }
+
+    /// The key for flags appended to the compiler of the test unit and the
+    /// suites: `test-kotlinc-args`.
+    #[must_use]
+    pub fn test_args_key(self) -> String {
+        format!("test-{}", self.args_key())
+    }
+
     /// The name of the compiler's graph in `jrs.lock`'s `[[tool]]` blocks,
     /// and for `jrs tree --tool`.
     #[must_use]
@@ -796,6 +810,8 @@ mod tests {
             source_dir: PathBuf::from("src/main/kotlin"),
             test_dir: PathBuf::from("src/test/kotlin"),
             compiler_args: Vec::new(),
+            main_compiler_args: Vec::new(),
+            test_compiler_args: Vec::new(),
             compiler_jvm_args: Vec::new(),
             plugins: vec!["serialization".into(), "spring".into(), "allopen".into()],
         };
