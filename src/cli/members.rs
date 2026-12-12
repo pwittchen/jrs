@@ -58,6 +58,8 @@ struct Driver<'a> {
     member_times: RefCell<Vec<(usize, Duration)>>,
     /// [`Driver::parallel_jobs`], once worked out.
     parallel: OnceCell<usize>,
+    /// Whether the workspace's members depend on each other in a cycle.
+    cyclic: OnceCell<bool>,
 }
 
 /// Run the command `cli` names over `workspace`; `location` is the member
@@ -117,6 +119,7 @@ pub(super) fn dispatch(
         sessions: RefCell::new(HashMap::new()),
         member_times: RefCell::new(Vec::new()),
         parallel: OnceCell::new(),
+        cyclic: OnceCell::new(),
     };
     driver.command()
 }
@@ -505,16 +508,47 @@ impl<'a> Driver<'a> {
             .copied()
             .filter(|i| !self.is_built(*i))
             .collect();
+        let mut round = 0;
+        let mut attempts = 0;
+        let mut failed_once: HashSet<usize> = HashSet::new();
         loop {
             if pending.is_empty() {
                 return Ok(());
             }
+            // The first round of a cyclic workspace starts a member once its
+            // upstream is done, whatever the outcome, since one of them may
+            // only compile after it. Later rounds are strict: a member whose
+            // upstream failed waits for it to succeed.
+            let best_effort = round == 0;
+            // A member that failed once goes last: an unattempted one may be
+            // what it needs, and in a cycle the order is otherwise arbitrary.
+            let mut ordered = pending.clone();
+            ordered.sort_by_key(|i| failed_once.contains(i));
             let result = self
-                .at_once(&pending, &|session| session.build().map(|_| ()))
+                .at_once_until(
+                    &ordered,
+                    "Compiling",
+                    false,
+                    best_effort,
+                    &|session| session.build().map(|_| ()),
+                    &|_| false,
+                )
                 .map(|_| ());
+            for i in &ordered {
+                if !self.is_built(*i) {
+                    failed_once.insert(*i);
+                }
+            }
+            round += 1;
             let built_any = pending.iter().any(|i| self.is_built(*i));
             pending.retain(|i| !self.is_built(*i));
-            if !built_any {
+            attempts += 1;
+            // A round that built nothing yet left members untouched (the
+            // scheduler starts no more once one fails) still made progress
+            // worth retrying: the next round starts them. Every round of a
+            // workspace starts at least one member, so the count of pending
+            // ones bounds the retries.
+            if !built_any && attempts >= pending.len() {
                 return result;
             }
         }
@@ -535,7 +569,23 @@ impl<'a> Driver<'a> {
         todo: &[usize],
         work: &(dyn Fn(&Session<'a>) -> Result<T> + Sync),
     ) -> Result<Vec<T>> {
-        self.at_once_until(todo, "Compiling", false, work, &|_| false)
+        self.at_once_until(
+            todo,
+            "Compiling",
+            false,
+            self.cyclic_workspace(),
+            work,
+            &|_| false,
+        )
+    }
+
+    /// Whether any members depend on each other: then a member's build waits
+    /// for its upstream ones to be done, not to have succeeded, since one of
+    /// them may only compile after it.
+    fn cyclic_workspace(&self) -> bool {
+        *self
+            .cyclic
+            .get_or_init(|| !crate::workspace::cycles(&self.workspace.members).is_empty())
     }
 
     /// [`Driver::at_once`], with `verb` for the live region, where a result
@@ -553,6 +603,7 @@ impl<'a> Driver<'a> {
         todo: &[usize],
         verb: &str,
         independent: bool,
+        best_effort: bool,
         work: &(dyn Fn(&Session<'a>) -> Result<T> + Sync),
         stop: &(dyn Fn(&T) -> bool + Sync),
     ) -> Result<Vec<T>> {
@@ -561,17 +612,31 @@ impl<'a> Driver<'a> {
         } else {
             1
         };
+        let best_effort = best_effort && self.cyclic_workspace();
         if jobs <= 1 {
             let mut out = Vec::new();
+            let mut first_error = None;
             for i in todo {
-                let value = work(&*self.prepared(*i, None)?)?;
+                let value = match self.prepared(*i, None).and_then(|session| work(&session)) {
+                    Ok(value) => value,
+                    // Best effort: a member that failed does not end the
+                    // round, since the ones after it may be what it needs.
+                    Err(e) if best_effort => {
+                        first_error.get_or_insert(e);
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                };
                 let stopping = stop(&value);
                 out.push(value);
                 if stopping {
                     break;
                 }
             }
-            return Ok(out);
+            return match first_error {
+                Some(e) => Err(e),
+                None => Ok(out),
+            };
         }
 
         // The graph, and every jar, before the fan-out: two members never
@@ -662,10 +727,20 @@ impl<'a> Driver<'a> {
                             waiting[*k].is_some()
                                 && upstream[*k].iter().all(|u| {
                                     done.contains(u)
-                                        && finished[*u].as_ref().is_some_and(|f| f.1.is_ok())
+                                        && (best_effort
+                                            || finished[*u].as_ref().is_some_and(|f| f.1.is_ok()))
                                 })
                         })
                         .max_by_key(|k| (remaining[*k], std::cmp::Reverse(*k)));
+                    // A cycle leaves every one of its members waiting for
+                    // another, so nothing is ever ready. The first round
+                    // starts the earliest waiting member anyway, as Gradle
+                    // compiles each project once, in some order.
+                    let ready = ready.or_else(|| {
+                        best_effort
+                            .then(|| (0..todo.len()).find(|k| waiting[*k].is_some()))
+                            .flatten()
+                    });
                     let Some(k) = ready else { break };
                     let Some(session) = waiting[k].take() else {
                         break;
@@ -692,7 +767,7 @@ impl<'a> Driver<'a> {
                 };
                 running.retain(|r| *r != k);
                 done.insert(k);
-                failed |= result.as_ref().map_or(true, stop);
+                failed |= !best_effort && (result.as_ref().map_or(true, stop));
                 finished[k] = Some((session, result, took));
                 // The earliest unfinished member in build order writes to
                 // the terminal from now on, after what it held back.
@@ -792,6 +867,7 @@ impl<'a> Driver<'a> {
                     &todo,
                     "Testing",
                     true,
+                    false,
                     &|session| {
                         Ok(session
                             .test(args)?
@@ -1265,6 +1341,7 @@ impl<'a> Driver<'a> {
                     sessions: RefCell::new(HashMap::new()),
                     member_times: RefCell::new(Vec::new()),
                     parallel: OnceCell::new(),
+                    cyclic: OnceCell::new(),
                 }),
                 Err(e) => {
                     report(ui, &e);
@@ -1389,6 +1466,7 @@ fn reopen<'a>(
             sessions: RefCell::new(HashMap::new()),
             member_times: RefCell::new(Vec::new()),
             parallel: OnceCell::new(),
+            cyclic: OnceCell::new(),
         })
     });
     match opened {
