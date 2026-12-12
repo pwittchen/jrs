@@ -915,6 +915,7 @@ pub const RESERVED_TASK_NAMES: &[&str] = &[
     "task",
     "help",
     "metadata",
+    "members",
     "fetch",
     "self",
     "jdk",

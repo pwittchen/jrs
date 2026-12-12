@@ -20,6 +20,7 @@ pub mod dist;
 pub mod edit;
 pub mod error;
 pub mod expand;
+pub mod git;
 pub mod image;
 pub mod install;
 pub mod jdk;

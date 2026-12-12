@@ -162,6 +162,12 @@ impl<'a> Session<'a> {
                 manifest.path.display()
             )));
         }
+        if cli.global.since.is_some() {
+            return Err(JrsError::usage(format!(
+                "--since selects workspace members, and {} is not in a workspace",
+                manifest.path.display()
+            )));
+        }
         let config = Config::load()?;
         for warning in &config.warnings {
             ui.warn(warning);

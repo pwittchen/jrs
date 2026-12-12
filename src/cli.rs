@@ -18,7 +18,7 @@ use crate::runner;
 use crate::selfupdate;
 use crate::test as junit;
 use crate::ui::{CharsetChoice, Ui, UiOptions, When};
-use crate::workspace::Workspace;
+use crate::workspace::{Reach, Workspace};
 
 mod add;
 mod cache;
@@ -91,6 +91,18 @@ pub struct GlobalFlags {
     #[arg(short = 'p', long = "module", global = true, value_name = "NAME")]
     pub modules: Vec<String>,
 
+    /// In a workspace, act on the members that changed since this git
+    /// revision and the members that depend on them, instead of every
+    /// member; for `build`, `test`, `package`, `install`, `doc` and
+    /// `members`.
+    #[arg(
+        long,
+        global = true,
+        value_name = "REV",
+        value_parser = parse_revision
+    )]
+    pub since: Option<String>,
+
     /// Live animated output.
     #[arg(long, global = true, value_name = "WHEN", default_value = "auto")]
     pub progress: WhenArg,
@@ -134,6 +146,29 @@ impl From<LangArg> for Language {
             LangArg::Kotlin => Language::Kotlin,
             LangArg::Scala => Language::Scala,
             LangArg::Groovy => Language::Groovy,
+        }
+    }
+}
+
+/// `jrs members --for`: what the members are wanted for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ReachArg {
+    /// What `build` and `doc` act on: the changed members and those that
+    /// compile against them.
+    Build,
+    /// What `package` and `install` act on: also those whose jar carries a
+    /// changed member's classes.
+    Package,
+    /// What `test` acts on: also those whose tests run against one.
+    Test,
+}
+
+impl From<ReachArg> for Reach {
+    fn from(r: ReachArg) -> Reach {
+        match r {
+            ReachArg::Build => Reach::Build,
+            ReachArg::Package => Reach::Package,
+            ReachArg::Test => Reach::Test,
         }
     }
 }
@@ -405,6 +440,15 @@ pub enum Command {
         no_deps: bool,
     },
 
+    /// List the members a command acts on, one name per line, in build order:
+    /// every member, those `-p` names, or those `--since` selects.
+    Members {
+        /// Which command the list is for, which decides how far `--since`
+        /// reaches from a changed member.
+        #[arg(long = "for", value_name = "COMMAND", default_value = "test")]
+        reach: ReachArg,
+    },
+
     /// Download the dependencies into the cache without building.
     Fetch {
         /// Also download each dependency's -sources.jar, for editors.
@@ -653,6 +697,15 @@ fn parse_release(text: &str) -> std::result::Result<selfupdate::Version, String>
         .ok_or_else(|| format!("`{text}` is not a jrs release such as 0.10.0"))
 }
 
+/// `--since`'s value: anything git can resolve, which cannot start with a
+/// dash, or git would read it as an option.
+fn parse_revision(text: &str) -> std::result::Result<String, String> {
+    if text.is_empty() || text.starts_with('-') {
+        return Err(format!("`{text}` is not a git revision"));
+    }
+    Ok(text.to_string())
+}
+
 impl Command {
     /// Whether the command was given `--timings`, which `build`, `test`,
     /// `run` and `package` take.
@@ -679,6 +732,32 @@ impl Command {
             Command::Install(args) => args.no_build_cache,
             Command::Task(args) => args.no_build_cache,
             _ => false,
+        }
+    }
+
+    /// Whether the command was given `--watch`, which `build`, `test`, `run`
+    /// and `task` take.
+    #[must_use]
+    pub fn watches(&self) -> bool {
+        match self {
+            Command::Build { watch, .. } | Command::Run { watch, .. } => *watch,
+            Command::Test(args) => args.watch,
+            Command::Task(args) => args.watch,
+            _ => false,
+        }
+    }
+
+    /// How far `--since` reaches from a changed member when the command
+    /// acts on the members it selects; `None` for a command that does not
+    /// take `--since`.
+    #[must_use]
+    pub fn reach(&self) -> Option<Reach> {
+        match self {
+            Command::Build { .. } | Command::Doc => Some(Reach::Build),
+            Command::Package(_) | Command::Install(_) => Some(Reach::Package),
+            Command::Test(_) => Some(Reach::Test),
+            Command::Members { reach } => Some((*reach).into()),
+            _ => None,
         }
     }
 }
@@ -745,6 +824,10 @@ fn report(ui: &Ui, error: &JrsError) {
     ui.error(error.to_string());
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "one arm per command, before a workspace is loaded and after"
+)]
 fn dispatch(cli: &Cli, ui: &Ui) -> Result<i32> {
     // Commands that need no manifest, or that manage their own sessions.
     match &cli.command {
@@ -798,6 +881,12 @@ fn dispatch(cli: &Cli, ui: &Ui) -> Result<i32> {
             return add_command(cli, ui, coordinates, *dev, (*compile_only, *runtime_only));
         }
         Command::Remove { keys, dev } => return remove_command(cli, ui, keys, *dev),
+        Command::Members { .. } => {
+            return Err(JrsError::usage(format!(
+                "`jrs members` lists a workspace's members, and {} is not in a workspace",
+                manifest_path(cli)?.display()
+            )));
+        }
         #[allow(
             clippy::redundant_closure_for_method_calls,
             reason = "`Session::build_command` does not satisfy watch's higher-ranked bound"
@@ -846,6 +935,7 @@ fn dispatch(cli: &Cli, ui: &Ui) -> Result<i32> {
         | Command::Jdk { .. }
         | Command::Wrapper { .. }
         | Command::Add { .. }
+        | Command::Members { .. }
         | Command::Remove { .. } => unreachable!("handled above"),
     }
 }

@@ -28,9 +28,10 @@ use crate::compile::Language;
 use crate::compile::worker::Worker;
 use crate::config::Config;
 use crate::error::{JrsError, Result, exit};
+use crate::git;
 use crate::timings::{self, Timings};
 use crate::ui::Ui;
-use crate::workspace::Workspace;
+use crate::workspace::{Reach, Reached, Workspace};
 use crate::{install, runner, test as junit, toolchain};
 
 /// One command over a workspace.
@@ -58,6 +59,8 @@ struct Driver<'a> {
     member_times: RefCell<Vec<(usize, Duration)>>,
     /// [`Driver::parallel_jobs`], once worked out.
     parallel: OnceCell<usize>,
+    /// What `--since` selected, once the git revision has been asked.
+    reached: OnceCell<Reached>,
 }
 
 /// Run the command `cli` names over `workspace`; `location` is the member
@@ -68,6 +71,26 @@ pub(super) fn dispatch(
     workspace: Workspace,
     location: Option<usize>,
 ) -> Result<i32> {
+    if cli.global.since.is_some() {
+        if !cli.global.modules.is_empty() {
+            return Err(JrsError::usage(
+                "--since and -p/--module each choose the members a command acts on; use \
+                 one of them",
+            ));
+        }
+        if cli.command.reach().is_none() {
+            return Err(JrsError::usage(
+                "--since selects the members `build`, `test`, `package`, `install`, `doc` \
+                 and `members` act on, and this command does not take it",
+            ));
+        }
+        if cli.command.watches() {
+            return Err(JrsError::usage(
+                "--since is worked out once, when the command starts, so it cannot be \
+                 combined with --watch",
+            ));
+        }
+    }
     for warning in &workspace.warnings {
         ui.warn(warning);
     }
@@ -117,6 +140,7 @@ pub(super) fn dispatch(
         sessions: RefCell::new(HashMap::new()),
         member_times: RefCell::new(Vec::new()),
         parallel: OnceCell::new(),
+        reached: OnceCell::new(),
     };
     driver.command()
 }
@@ -128,6 +152,15 @@ impl<'a> Driver<'a> {
     )]
     fn command(self) -> Result<i32> {
         let cli = self.cli;
+        if let Some(rev) = &cli.global.since
+            && self.selected()?.is_empty()
+        {
+            self.ui.phase(
+                "Skipped",
+                format!("no member changed since {rev}, so there is nothing to do"),
+            );
+            return Ok(exit::SUCCESS);
+        }
         match &cli.command {
             Command::Build { watch: true, .. } => self.watch(true, Driver::build),
             Command::Build { .. } => self.build(),
@@ -145,6 +178,13 @@ impl<'a> Driver<'a> {
             Command::Package(args) => self.package(args),
             Command::Install(args) => self.install(args),
             Command::Doc => self.doc(),
+            Command::Members { .. } => {
+                for i in self.selected()? {
+                    self.ui
+                        .println_out(&self.workspace.members[i].manifest.name);
+                }
+                Ok(exit::SUCCESS)
+            }
             Command::Clean => {
                 for i in self.selected()? {
                     self.plain(i).clean_command()?;
@@ -222,17 +262,64 @@ impl<'a> Driver<'a> {
 
     // ---- members ----------------------------------------------------------
 
-    /// The members the command acts on: `-p`'s, the one it was run from
-    /// inside, or all of them.
+    /// The members the command acts on: `--since`'s, `-p`'s, the one it was
+    /// run from inside, or all of them.
     fn selected(&self) -> Result<Vec<usize>> {
+        if let Some(rev) = &self.cli.global.since {
+            return Ok(self.since(rev)?.selected.clone());
+        }
         self.workspace
             .selected(&self.cli.global.modules, self.location)
     }
 
+    /// The members a change since `rev` selects for this command, asked of
+    /// git once.
+    fn since(&self, rev: &str) -> Result<&Reached> {
+        if let Some(reached) = self.reached.get() {
+            return Ok(reached);
+        }
+        let paths = git::changed_paths(self.ui, &self.workspace.root, rev)?;
+        let reach = self.cli.command.reach().unwrap_or(Reach::Test);
+        let reached = self.workspace.reached(&paths, reach);
+        let names = |members: &[usize]| {
+            members
+                .iter()
+                .map(|i| self.workspace.members[*i].manifest.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        if let Some(path) = &reached.everything {
+            self.ui.status(
+                "Since",
+                format!(
+                    "{rev}: `{path}` is the workspace's, not one member's, so every member is \
+                     selected"
+                ),
+            );
+        } else if !reached.selected.is_empty() {
+            self.ui.status(
+                "Since",
+                format!(
+                    "{rev}: {} changed, {} of {} selected",
+                    counted(reached.changed.len(), "member"),
+                    reached.selected.len(),
+                    self.workspace.members.len()
+                ),
+            );
+            self.ui
+                .verbose(format!("changed: {}", names(&reached.changed)));
+            self.ui
+                .verbose(format!("selected: {}", names(&reached.selected)));
+        }
+        Ok(self.reached.get_or_init(|| reached))
+    }
+
     /// Whether `-p` or the working directory chose the members, rather
-    /// than the command acting on all of them.
+    /// than the command acting on all of them. `--since` is a choice of
+    /// its own, which the working directory does not narrow.
     fn chosen(&self) -> bool {
-        !self.cli.global.modules.is_empty() || self.location.is_some()
+        !self.cli.global.modules.is_empty()
+            || (self.location.is_some() && self.cli.global.since.is_none())
     }
 
     /// The one member a command that acts on one acts on: the chosen one,
@@ -1239,6 +1326,7 @@ impl<'a> Driver<'a> {
                     sessions: RefCell::new(HashMap::new()),
                     member_times: RefCell::new(Vec::new()),
                     parallel: OnceCell::new(),
+                    reached: OnceCell::new(),
                 }),
                 Err(e) => {
                     report(ui, &e);
@@ -1363,6 +1451,7 @@ fn reopen<'a>(
             sessions: RefCell::new(HashMap::new()),
             member_times: RefCell::new(Vec::new()),
             parallel: OnceCell::new(),
+            reached: OnceCell::new(),
         })
     });
     match opened {

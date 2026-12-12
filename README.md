@@ -73,7 +73,8 @@ builds whose modules configure each other in code. The longer case, and where jr
   formatters and checkers such as google-java-format, ktfmt, Checkstyle, PMD
   and SpotBugs need no plugin
 - Multi-module workspaces: members that depend on each other by path, shared
-  settings, one lockfile, and every command over all members or one with `-p`
+  settings, one lockfile, and every command over all members, one with `-p`, or
+  just what a branch changed with `--since`
 - One-shot migration from Maven and Gradle, Spring Boot and multi-module
   builds included
 - Watch mode that rebuilds, retests or restarts the program, dependency

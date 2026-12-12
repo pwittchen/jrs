@@ -395,6 +395,7 @@ jrs <command> [options]
 | `--no-build-cache` on `build`, `test`, `run`, `package`, `install`, `task` | Neither restore from nor store into the build cache (§7.8). |
 | `--timings` on `build`, `test`, `run`, `package` | Report the wall time of each phase after the summary, with a copy in `target/.jrs/timings.txt` (§5.3.9). |
 | `jrs metadata [--no-deps]` | Print the project model as versioned JSON on stdout, for editors and tools; resolves but never compiles (§5.4). |
+| `jrs members [--for build\|package\|test]` | In a workspace, print the members a command acts on, one name per line in build order; with `--since`, those the revision selects ([WORKSPACES.md §6.5](specs/WORKSPACES.md#65-members-from-a-git-revision)). |
 | `jrs fetch [--sources]` | Resolve and download the dependencies, the compilers, the tasks' tools and the test launcher into the cache without building, and make the `javac` caches (§7.2); `--sources` adds each dependency's `-sources.jar` (§5.4). |
 
 In a workspace, every command acts on every member at the root, and on the
@@ -402,6 +403,11 @@ members `-p` names or the member it is run from otherwise, building the
 members those depend on first; `classpath`, `add` and `remove` act on one
 member, and `update`, `verify`, `fetch`, `outdated`, `licenses` and `audit` on
 the workspace's one graph ([WORKSPACES.md §6](specs/WORKSPACES.md#6-commands)).
+
+`--since <rev>` replaces `-p` and the working directory for `build`, `test`,
+`package`, `install`, `doc` and `members`: it acts on the members that changed
+since a git revision and those that depend on them
+([WORKSPACES.md §6.5](specs/WORKSPACES.md#65-members-from-a-git-revision)).
 
 `--debug[=[host:]port]` on `run` and `test` puts
 `-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=<port>` ahead of
@@ -422,6 +428,7 @@ while it waits.
 | `--jobs <n>` | Cap parallelism — downloads, and in a workspace the members built at once (§5.3.10); defaults to the user config's `jobs` (§8.5), else available cores. `--jobs 1` builds one member at a time. |
 | `--manifest-path <p>` | Run against a manifest outside the CWD. |
 | `-p, --module <name>` | In a workspace, act on this member and the members it depends on; repeatable. Outside one, a usage error. |
+| `--since <rev>` | In a workspace, act on the members that changed since this git revision, and those that depend on them, instead of every member; for `build`, `test`, `package`, `install`, `doc` and `members`. Not with `-p`, `--watch`, or outside a workspace: a usage error. |
 | `--progress <auto\|always\|never>` | Live animated output. `auto` = on when stderr is a TTY. |
 | `--color <auto\|always\|never>` | Colour and styling. `auto` = on when stderr is a TTY. |
 | `--charset <auto\|unicode\|ascii>` | Glyph set for spinners, bars and trees. |
