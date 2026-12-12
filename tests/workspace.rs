@@ -42,12 +42,13 @@ fn line_of(text: &str, needle: &str) -> usize {
         .unwrap_or_else(|| panic!("no line with {needle:?} in:\n{text}"))
 }
 
-/// A workspace of three: `core`, a library; `app`, an application on it;
-/// and `tool`, which depends on nothing. Listed out of build order.
+/// A workspace of four: `core`, a library; `app`, an application on it;
+/// `tool`, which depends on nothing; and `pack`, which holds only resources,
+/// as a content-pack module does. Listed out of build order.
 fn workspace(scratch: &Scratch) -> std::path::PathBuf {
     scratch.write(
         "ws/jrs.toml",
-        "[workspace]\nmembers = [\"app\", \"core\", \"tool\"]\n\n[java]\nsource = 17\n",
+        "[workspace]\nmembers = [\"app\", \"core\", \"tool\", \"pack\"]\n\n[java]\nsource = 17\n",
     );
     scratch.write(
         "ws/core/jrs.toml",
@@ -78,6 +79,11 @@ fn workspace(scratch: &Scratch) -> std::path::PathBuf {
         "ws/tool/src/main/java/demo/tool/Tool.java",
         "package demo.tool;\n\npublic class Tool {}\n",
     );
+    scratch.write(
+        "ws/pack/jrs.toml",
+        "[project]\nname = \"pack\"\nversion = \"1.0.0\"\n",
+    );
+    scratch.write("ws/pack/src/main/resources/pack.properties", "packed=yes\n");
     scratch.join("ws")
 }
 
@@ -93,7 +99,7 @@ fn members_build_in_dependency_order_and_the_application_runs() {
         line_of(&err, "Compiling core v1.0.0") < line_of(&err, "Compiling app v2.0.0"),
         "core is compiled before the member that depends on it:\n{err}"
     );
-    assert!(err.contains("3 classes in 3 modules"), "{err}");
+    assert!(err.contains("3 classes in 4 modules"), "{err}");
     assert!(
         root.join("app/target/classes/demo/app/Main.class")
             .is_file()
@@ -347,7 +353,7 @@ fn the_metadata_lists_every_member_with_its_modules() {
     assert_eq!(code, 0, "{err}");
     let model = jrs::json::Json::parse(&out).unwrap();
     let members = model.get("members").map(jrs::json::Json::items).unwrap();
-    assert_eq!(members.len(), 3);
+    assert_eq!(members.len(), 4);
     let app = members
         .iter()
         .find(|m| {
