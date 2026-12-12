@@ -1103,7 +1103,10 @@ the projects that pin its version.
 JUnit XML reports land in `target/test-reports`, where CI systems look for
 them. `[test] jvm-args` sets the test JVM's arguments, and `[test] env` and
 `java-agents` its environment and agents (see
-[`[run]`, `[test]` and `[package]`](#run-test-and-package)).
+[`[run]`, `[test]` and `[package]`](#run-test-and-package)). When the arguments
+would not fit one command line — a few hundred workspace members do that on
+Windows — they go into an `@argfile` under `target/.jrs` instead, which the
+launcher expands before it starts.
 
 **Test suites.**
 
@@ -1506,8 +1509,10 @@ api = { path = "../api" }
 - **Depending on a member** is a `path` to its directory, keyed by its
   `project.name`, in `[dependencies]` (with `compile-only` or `runtime-only` if
   needed) or `[dev-dependencies]`. Its classes go where its jar would, and its
-  own dependencies come with it, as a jar's transitive ones do. Members that
-  depend on each other in a cycle are an error that names the cycle.
+  own dependencies come with it, as a jar's transitive ones do. Members whose
+  *compile* dependencies form a cycle are an error that names the cycle; a
+  cycle through a `runtime-only` or `[dev-dependencies]` edge is not, since
+  neither is compiled against.
 - **One lockfile.** `jrs.lock` lives at the root and pins one version of every
   library for every member: the workspace is resolved once. Two members that
   declare one library at two versions get the first one's, with a warning.

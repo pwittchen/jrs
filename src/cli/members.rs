@@ -598,6 +598,9 @@ impl<'a> Driver<'a> {
             let _ = session.toolchain();
             waiting.push(Some(session));
         }
+        // Only a compile upstream's classes are needed to build, so only it
+        // gates: a runtime-only or test upstream points back at this member
+        // without either one waiting for the other's build.
         let upstream: Vec<Vec<usize>> = todo
             .iter()
             .map(|i| {
@@ -607,6 +610,7 @@ impl<'a> Driver<'a> {
                 self.workspace
                     .upstream(*i)
                     .into_iter()
+                    .filter(|(_, classpath)| classpath.compiles())
                     .filter_map(|(u, _)| todo.iter().position(|t| *t == u))
                     .collect()
             })

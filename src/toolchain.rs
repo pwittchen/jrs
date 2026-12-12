@@ -13,7 +13,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use crate::error::{JrsError, Result};
+use crate::error::{IoResultExt, JrsError, Result};
 use crate::resolve::coord::compare_versions;
 use crate::ui::{Stream, Ui};
 
@@ -593,6 +593,32 @@ fn describe(program: &Path, args: &[impl AsRef<OsStr>]) -> String {
     s
 }
 
+/// The longest command line worth handing the OS as it is. Windows refuses a
+/// process whose command line passes 32767 UTF-16 code units, program path
+/// included; the margin leaves room for that path. A workspace of a few
+/// hundred members puts a classpath of tens of thousands of characters behind
+/// `-cp`, past the limit.
+const COMMAND_LINE_LIMIT: usize = 30_000;
+
+/// `java`'s arguments as the OS should see them: themselves while they fit a
+/// command line, else an `@argfile` in `work_dir` holding them all. The launcher
+/// expands the file - main class and the arguments after it included - before
+/// it starts, so a program's own arguments survive the trip.
+///
+/// # Errors
+///
+/// [`JrsError::Io`] if the argfile cannot be written.
+pub fn java_arguments(work_dir: &Path, file: &str, args: &[String]) -> Result<Vec<String>> {
+    if args.iter().map(|a| a.len() + 1).sum::<usize>() <= COMMAND_LINE_LIMIT {
+        return Ok(args.to_vec());
+    }
+    let path = work_dir.join(file);
+    std::fs::create_dir_all(work_dir).path(work_dir)?;
+    std::fs::write(&path, crate::compile::render_argfile(args, &[])).path(&path)?;
+    let shown = std::path::absolute(&path).unwrap_or(path);
+    Ok(vec![format!("@{}", shown.display())])
+}
+
 /// Run a tool and capture its output.
 ///
 /// Capturing is what lets the live region come down before a `javac` diagnostic
@@ -1151,6 +1177,34 @@ mod tests {
     #[test]
     fn an_empty_classpath_is_an_empty_string() {
         assert_eq!(Toolchain::classpath(&[]), "");
+    }
+
+    #[test]
+    fn short_arguments_stay_on_the_command_line() {
+        let dir = std::env::temp_dir().join(format!("jrs-args-short-{}", std::process::id()));
+        let args = vec!["-cp".to_string(), "a.jar".to_string(), "Main".to_string()];
+        assert_eq!(java_arguments(&dir, "x.args", &args).unwrap(), args);
+        assert!(!dir.join("x.args").exists(), "nothing was written");
+    }
+
+    #[test]
+    fn a_long_command_line_goes_into_an_argfile() {
+        let dir = std::env::temp_dir().join(format!("jrs-args-long-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // A few thousand classpath entries, as a big workspace's `-cp` is.
+        let classpath: Vec<String> = (0..3000).map(|i| format!("entry-{i}.jar")).collect();
+        let args = vec![
+            "-cp".to_string(),
+            classpath.join(";"),
+            "Main".to_string(),
+            "a program argument".to_string(),
+        ];
+        let got = java_arguments(&dir, "x.args", &args).unwrap();
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(got[0].starts_with('@'), "{got:?}");
+        let text = std::fs::read_to_string(dir.join("x.args")).unwrap();
+        assert_eq!(text, crate::compile::render_argfile(&args, &[]));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

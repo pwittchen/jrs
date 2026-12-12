@@ -21,7 +21,9 @@ use crate::error::{IoResultExt, JrsError, Result, exit};
 use crate::manifest::{CoverageCounter, CoverageMinimum, Manifest};
 use crate::resolve::Resolution;
 use crate::resolve::coord::{Coord, Ga, compare_versions};
-use crate::toolchain::{Echo, Environment, Streamed, Toolchain, run_captured, run_streaming_until};
+use crate::toolchain::{
+    Echo, Environment, Streamed, Toolchain, java_arguments, run_captured, run_streaming_until,
+};
 use crate::ui::{Live, Outcome, Stream, Ui};
 
 pub const LAUNCHER_GROUP: &str = "org.junit.platform";
@@ -474,6 +476,10 @@ fn prepare(run: &TestRun) -> Result<()> {
     Ok(())
 }
 
+/// Each fork writes its own argfile: several launchers, one scratch directory,
+/// and different arguments in each.
+static ARGFILES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 /// Run one launcher and count along with it, its output passed through or
 /// held as `echo` says.
 fn follow(
@@ -485,7 +491,14 @@ fn follow(
     // The launcher's output is always streamed, even with nothing animated: the
     // counts jrs reports come from the summary block it prints, and reading them
     // costs nothing.
-    let args = run.args();
+    let args = java_arguments(
+        &run.work_dir,
+        &format!(
+            "test-{}.args",
+            ARGFILES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ),
+        &run.args(),
+    )?;
     let mut outcome = TestOutcome::default();
     let mut summary = Vec::new();
     // Counted here as well, for a run jrs stops before its summary.

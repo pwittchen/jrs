@@ -1020,11 +1020,17 @@ fn check_member_tasks(members: &[Member]) -> Result<()> {
 }
 
 /// The members in build order, or the cycle that prevents one.
+///
+/// Only the members on a compile classpath order the build, as Gradle's
+/// compile tasks are ordered: a `runtime-only` or test dependency's classes are
+/// not compiled against, so it can point back at a member that depends on this
+/// one. A runtime cycle is common - an aggregator that runs what depends on it,
+/// a test that uses the module it tests - and Gradle builds both ways.
 fn build_order(members: &[Member]) -> Result<Vec<usize>> {
     // Depth-first, so that a cycle can be named as the path it is.
     fn visit(
         i: usize,
-        members: &[Member],
+        upstream: &dyn Fn(usize) -> Vec<usize>,
         state: &mut [u8],
         stack: &mut Vec<usize>,
     ) -> std::result::Result<(), Vec<usize>> {
@@ -1040,16 +1046,24 @@ fn build_order(members: &[Member]) -> Result<Vec<usize>> {
         }
         state[i] = 1;
         stack.push(i);
-        for (up, _) in &members[i].modules {
-            visit(*up, members, state, stack)?;
+        for up in upstream(i) {
+            visit(up, upstream, state, stack)?;
         }
         stack.pop();
         state[i] = 2;
         Ok(())
     }
+    let compiles = |i: usize| -> Vec<usize> {
+        members[i]
+            .modules
+            .iter()
+            .filter(|(_, classpath)| classpath.compiles())
+            .map(|(up, _)| *up)
+            .collect()
+    };
     let mut state = vec![0u8; members.len()];
     for i in 0..members.len() {
-        if let Err(cycle) = visit(i, members, &mut state, &mut Vec::new()) {
+        if let Err(cycle) = visit(i, &compiles, &mut state, &mut Vec::new()) {
             let names: Vec<&str> = cycle
                 .iter()
                 .map(|i| members[*i].manifest.name.as_str())
@@ -1067,7 +1081,7 @@ fn build_order(members: &[Member]) -> Result<Vec<usize>> {
     let mut order = Vec::with_capacity(members.len());
     while order.len() < members.len() {
         let next = (0..members.len())
-            .find(|i| !done[*i] && members[*i].modules.iter().all(|(up, _)| done[*up]))
+            .find(|i| !done[*i] && compiles(*i).iter().all(|up| done[*up]))
             .unwrap_or(0);
         done[next] = true;
         order.push(next);
@@ -1279,7 +1293,9 @@ mod tests {
             .iter()
             .map(|i| ws.members[*i].manifest.name.as_str())
             .collect();
-        assert_eq!(names, ["core", "api", "testing", "app"]);
+        // `app` is declared first and needs only `api` to compile, so it comes
+        // before `testing`, whose `core` is runtime-only.
+        assert_eq!(names, ["core", "api", "app", "testing"]);
         let upstream: Vec<(&str, Classpath)> = ws
             .upstream(0)
             .into_iter()

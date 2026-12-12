@@ -42,12 +42,13 @@ fn line_of(text: &str, needle: &str) -> usize {
         .unwrap_or_else(|| panic!("no line with {needle:?} in:\n{text}"))
 }
 
-/// A workspace of three: `core`, a library; `app`, an application on it;
-/// and `tool`, which depends on nothing. Listed out of build order.
+/// A workspace of four: `core`, a library; `app`, an application on it;
+/// `tool`, which depends on nothing; and `pack`, which holds only resources,
+/// as a content-pack module does. Listed out of build order.
 fn workspace(scratch: &Scratch) -> std::path::PathBuf {
     scratch.write(
         "ws/jrs.toml",
-        "[workspace]\nmembers = [\"app\", \"core\", \"tool\"]\n\n[java]\nsource = 17\n",
+        "[workspace]\nmembers = [\"app\", \"core\", \"tool\", \"pack\"]\n\n[java]\nsource = 17\n",
     );
     scratch.write(
         "ws/core/jrs.toml",
@@ -78,6 +79,11 @@ fn workspace(scratch: &Scratch) -> std::path::PathBuf {
         "ws/tool/src/main/java/demo/tool/Tool.java",
         "package demo.tool;\n\npublic class Tool {}\n",
     );
+    scratch.write(
+        "ws/pack/jrs.toml",
+        "[project]\nname = \"pack\"\nversion = \"1.0.0\"\n",
+    );
+    scratch.write("ws/pack/src/main/resources/pack.properties", "packed=yes\n");
     scratch.join("ws")
 }
 
@@ -93,7 +99,7 @@ fn members_build_in_dependency_order_and_the_application_runs() {
         line_of(&err, "Compiling core v1.0.0") < line_of(&err, "Compiling app v2.0.0"),
         "core is compiled before the member that depends on it:\n{err}"
     );
-    assert!(err.contains("3 classes in 3 modules"), "{err}");
+    assert!(err.contains("3 classes in 4 modules"), "{err}");
     assert!(
         root.join("app/target/classes/demo/app/Main.class")
             .is_file()
@@ -339,6 +345,137 @@ fn what_cannot_be_a_workspace_is_refused_with_a_reason() {
     assert!(err.contains("not in a workspace"), "{err}");
 }
 
+/// A cycle through a runtime-only or a test dependency is not a compile cycle:
+/// neither edge is compiled against, so Gradle builds both ways, and so does jrs.
+#[test]
+fn cycles_through_runtime_and_test_edges_build() {
+    let _toolchain = require_jdk!();
+    let scratch = Scratch::new("ws-noncompile-cycles");
+    scratch.write(
+        "c/jrs.toml",
+        "[workspace]\nmembers = [\"agg\", \"lib\"]\n\n[java]\nsource = 17\n",
+    );
+    scratch.write(
+        "c/agg/jrs.toml",
+        "[project]\nname = \"agg\"\nversion = \"1\"\nmain-class = \"demo.agg.Main\"\n\n\
+         [dependencies]\nlib = { path = \"../lib\", runtime-only = true }\n",
+    );
+    scratch.write(
+        "c/agg/src/main/java/demo/agg/Main.java",
+        "package demo.agg;\nimport java.util.ServiceLoader;\n\npublic class Main {\n\
+         public static void main(String[] args) {\n\
+             for (Svc svc : ServiceLoader.load(Svc.class)) { System.out.println(svc.message()); break; }\n\
+         }\n}\n",
+    );
+    scratch.write(
+        "c/agg/src/main/java/demo/agg/Svc.java",
+        "package demo.agg;\n\npublic interface Svc {\n    String message();\n}\n",
+    );
+    scratch.write(
+        "c/agg/src/main/java/demo/agg/Marker.java",
+        "package demo.agg;\n\npublic class Marker {\n\
+         public static String value() { return \"agg\"; }\n}\n",
+    );
+    scratch.write(
+        "c/lib/jrs.toml",
+        "[project]\nname = \"lib\"\nversion = \"1\"\n\n[dependencies]\nagg = { path = \"../agg\" }\n",
+    );
+    scratch.write(
+        "c/lib/src/main/java/demo/lib/Lib.java",
+        "package demo.lib;\n\npublic class Lib implements demo.agg.Svc {\n\
+         public String message() { return demo.agg.Marker.value() + \"+lib\"; }\n}\n",
+    );
+    scratch.write(
+        "c/lib/src/main/resources/META-INF/services/demo.agg.Svc",
+        "demo.lib.Lib\n",
+    );
+    let root = scratch.join("c");
+    let (code, _, err) = jrs(&scratch, &root, &["build"]);
+    assert_eq!(code, 0, "{err}");
+    let (code, out, err) = jrs(&scratch, &root, &["run"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out.trim(), "agg+lib");
+
+    // The dev-dependency mirror: `b` compiles against `a`, and `a`'s tests
+    // against `b`, which is how a module's own tests are usually written.
+    scratch.write(
+        "t/jrs.toml",
+        "[workspace]\nmembers = [\"a\", \"b\"]\n\n[java]\nsource = 17\n",
+    );
+    scratch.write(
+        "t/a/jrs.toml",
+        "[project]\nname = \"a\"\nversion = \"1\"\n\n[dev-dependencies]\nb = { path = \"../b\" }\n",
+    );
+    scratch.write(
+        "t/a/src/main/java/demo/a/A.java",
+        "package demo.a;\n\npublic class A {\n    public static int one() { return 1; }\n}\n",
+    );
+    scratch.write(
+        "t/b/jrs.toml",
+        "[project]\nname = \"b\"\nversion = \"1\"\n\n[dependencies]\na = { path = \"../a\" }\n",
+    );
+    scratch.write(
+        "t/b/src/main/java/demo/b/B.java",
+        "package demo.b;\n\npublic class B {\n    public static int two() { return demo.a.A.one() + 1; }\n}\n",
+    );
+    let (code, _, err) = jrs(&scratch, &scratch.join("t"), &["build"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(scratch.join("t/b/target/classes/demo/b/B.class").is_file());
+    assert!(
+        line_of(&err, "Compiling a v1") < line_of(&err, "Compiling b v1"),
+        "the compile order follows the compile edge:\n{err}"
+    );
+}
+
+/// A program whose runtime classpath runs past what the OS accepts as one
+/// command line: Windows refuses it outright, so the launcher gets an
+/// `@argfile`, and the program still runs.
+#[test]
+fn a_program_with_a_workspace_sized_classpath_runs() {
+    let _toolchain = require_jdk!();
+    let scratch = Scratch::new("ws-long-classpath");
+    // Enough members that even the shortest temp path puts `-cp` past the limit.
+    let count = 600;
+    let mut listed = vec!["\"app\"".to_string()];
+    let mut deps = String::new();
+    for i in 0..count {
+        listed.push(format!("\"m{i}\""));
+        deps.push_str(&format!(
+            "m{i} = {{ path = \"../m{i}\", runtime-only = true }}\n"
+        ));
+        scratch.write(
+            &format!("ws/m{i}/jrs.toml"),
+            &format!("[project]\nname = \"m{i}\"\nversion = \"1\"\n"),
+        );
+    }
+    scratch.write(
+        "ws/jrs.toml",
+        &format!(
+            "[workspace]\nmembers = [{}]\n\n[java]\nsource = 17\n",
+            listed.join(", ")
+        ),
+    );
+    scratch.write(
+        "ws/app/jrs.toml",
+        &format!(
+            "[project]\nname = \"app\"\nversion = \"1\"\nmain-class = \"demo.app.Main\"\n\n\
+             [dependencies]\n{deps}"
+        ),
+    );
+    scratch.write(
+        "ws/app/src/main/java/demo/app/Main.java",
+        "package demo.app;\n\npublic class Main {\n\
+         public static void main(String[] args) { System.out.println(\"hello\"); }\n}\n",
+    );
+    let (code, out, err) = jrs(&scratch, &scratch.join("ws"), &["run"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out.trim(), "hello");
+    assert!(
+        scratch.join("ws/app/target/.jrs/run.args").is_file(),
+        "the arguments went through the argfile, not the command line"
+    );
+}
+
 #[test]
 fn the_metadata_lists_every_member_with_its_modules() {
     let scratch = Scratch::new("ws-metadata");
@@ -347,7 +484,7 @@ fn the_metadata_lists_every_member_with_its_modules() {
     assert_eq!(code, 0, "{err}");
     let model = jrs::json::Json::parse(&out).unwrap();
     let members = model.get("members").map(jrs::json::Json::items).unwrap();
-    assert_eq!(members.len(), 3);
+    assert_eq!(members.len(), 4);
     let app = members
         .iter()
         .find(|m| {
