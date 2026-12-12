@@ -901,11 +901,7 @@ pub(super) fn read_jvm_environment(
             let (key, rest) = text.split_at(end);
             match (key.strip_suffix(".set").unwrap_or(key), section) {
                 ("environment", _) => read_environment(section, text, rest, vars, out, report),
-                ("workingDir", "run") => read_working_dir(text, rest, out, report),
-                ("workingDir", _) => report.skipped(format!(
-                    "`{text}` in the `test` task — jrs starts the test JVM where jrs itself \
-                     runs, and has no `test.cwd`"
-                )),
+                ("workingDir", _) => read_working_dir(section, text, rest, out, report),
                 _ => {}
             }
         }
@@ -971,9 +967,15 @@ fn read_environment(
     }
 }
 
-/// `workingDir` of Gradle's `run` into `run.cwd`. Gradle's default, the
-/// project directory, is `.`.
-fn read_working_dir(text: &str, rest: &str, out: &mut Manifest, report: &mut Report) {
+/// `workingDir` of Gradle's `run` or `test` into `<section>.cwd`. Gradle's
+/// default, the project directory, is `.`.
+fn read_working_dir(
+    section: &str,
+    text: &str,
+    rest: &str,
+    out: &mut Manifest,
+    report: &mut Report,
+) {
     let dir = match unwrap(argument(rest)) {
         "projectDir"
         | "rootDir"
@@ -983,23 +985,28 @@ fn read_working_dir(text: &str, rest: &str, out: &mut Manifest, report: &mut Rep
         _ => match string(rest) {
             Ok(dir) => dir,
             Err(why) => {
-                report.skipped(format!("`{text}` in the `run` task — {why}"));
+                report.skipped(format!("`{text}` in the `{section}` task — {why}"));
                 return;
             }
         },
     };
     if dir == "build" || dir.starts_with("build/") {
         report.review(format!(
-            "run.cwd — `{dir}` is under `build/`, Gradle's output directory; jrs writes to \
-             target/ (`{{target}}` in `run.cwd`)"
+            "{section}.cwd — `{dir}` is under `build/`, Gradle's output directory; jrs writes to \
+             target/ (`{{target}}` in `{section}.cwd`)"
         ));
     } else if std::path::Path::new(&dir).is_absolute() {
         report.review(format!(
-            "run.cwd — `{dir}` is an absolute path, which only means something on one machine"
+            "{section}.cwd — `{dir}` is an absolute path, which only means something on one machine"
         ));
     }
-    report.migrated(format!("run.cwd = {dir:?}"));
-    out.run.cwd = Some(Template::literal(&dir));
+    report.migrated(format!("{section}.cwd = {dir:?}"));
+    let cwd = Some(Template::literal(&dir));
+    if section == "run" {
+        out.run.cwd = cwd;
+    } else {
+        out.test.cwd = cwd;
+    }
 }
 
 // ---- tying it together -----------------------------------------------------
@@ -1397,12 +1404,27 @@ fn read_suites(top: &[Stmt], out: &mut Manifest, report: &mut Report) -> Vec<Str
              --suite {name}`)",
             java.display()
         ));
+        let cwd = test_working_dir(block).map(|dir| {
+            if dir == "build" || dir.starts_with("build/") {
+                report.review(format!(
+                    "test.suites.{name}.cwd — `{dir}` is under `build/`, Gradle's output \
+                     directory; jrs writes to target/ (`{{target}}` in the suite's cwd)"
+                ));
+            } else if std::path::Path::new(&dir).is_absolute() {
+                report.review(format!(
+                    "test.suites.{name}.cwd — `{dir}` is an absolute path, which only means \
+                     something on one machine"
+                ));
+            }
+            crate::manifest::Template::literal(&dir)
+        });
         out.test.suites.push(crate::manifest::TestSuite {
             name,
             test_dir: java,
             test_resource_dir: resources.unwrap_or(default_resources),
             jvm_args,
             env: Vec::new(),
+            cwd,
             retries: 0,
             forks: 0,
         });
@@ -1483,6 +1505,22 @@ fn test_jvm_args(block: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// `workingDir` in a `Test` block, as a suite's `cwd`: a literal, or Gradle's
+/// default `.` spelled `projectDir`/`rootDir`.
+fn test_working_dir(block: &str) -> Option<String> {
+    statements(block).iter().find_map(|s| {
+        let rest = s.head.trim().strip_prefix("workingDir")?;
+        match unwrap(argument(rest)) {
+            "projectDir"
+            | "rootDir"
+            | "project.projectDir"
+            | "project.rootDir"
+            | "layout.projectDirectory" => Some(".".to_string()),
+            _ => string(rest).ok(),
+        }
+    })
 }
 
 /// The script's task declarations, translated, and those that could not be,/// The script's task declarations, translated, and those that could not be,

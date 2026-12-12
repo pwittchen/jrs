@@ -53,6 +53,7 @@ const TEST_KEYS: &[&str] = &[
     "jacoco-version",
     "java-agents",
     "env",
+    "cwd",
     "retries",
     "forks",
     "coverage-minimum",
@@ -65,6 +66,7 @@ const SUITE_KEYS: &[&str] = &[
     "test-resource-dir",
     "jvm-args",
     "env",
+    "cwd",
     "retries",
     "forks",
 ];
@@ -294,6 +296,7 @@ impl Manifest {
                 jacoco_version: optional_string(t, "jacoco-version", "test")?,
                 java_agents: parse_java_agents(t, "test")?,
                 env: parse_jvm_env(t, "test")?,
+                cwd: parse_jvm_cwd(t, "test")?,
                 retries: optional_count(t, "retries", "test")?,
                 forks: test_forks(t)?,
                 coverage_minimum: coverage_minimum(t, &mut warnings)?,
@@ -1709,6 +1712,7 @@ fn parse_suites(t: &toml::Table, warnings: &mut Vec<String>) -> Result<Vec<TestS
             test_resource_dir,
             jvm_args: string_array(t, "jvm-args", &section)?,
             env: parse_jvm_env(t, &section)?,
+            cwd: parse_jvm_cwd(t, &section)?,
             retries: optional_count(t, "retries", &section)?,
             forks,
         });

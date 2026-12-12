@@ -138,6 +138,9 @@ impl Manifest {
                 let _ = writeln!(s, "jacoco-version = {}", quote(v));
             }
             render_jvm_extras(&mut s, &self.test.java_agents, &self.test.env);
+            if let Some(cwd) = &self.test.cwd {
+                let _ = writeln!(s, "cwd = {}", quote(&cwd.raw));
+            }
             if self.test.retries > 0 {
                 let _ = writeln!(s, "retries = {}", self.test.retries);
             }
@@ -178,6 +181,9 @@ impl Manifest {
             }
             if !suite.env.is_empty() {
                 let _ = writeln!(s, "env = {}", inline_env(&suite.env));
+            }
+            if let Some(cwd) = &suite.cwd {
+                let _ = writeln!(s, "cwd = {}", quote(&cwd.raw));
             }
             if suite.retries > 0 {
                 let _ = writeln!(s, "retries = {}", suite.retries);

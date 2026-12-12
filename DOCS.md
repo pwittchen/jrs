@@ -335,6 +335,7 @@ jvm-args = ["-Dmode=test"]                   # for the test JVM
 jacoco-version = "0.8.15"                    # for `jrs test --coverage`; optional
 java-agents = ["org.mockito:mockito-core"]
 env = { TZ = "UTC" }
+cwd = "work"                                # where the test JVM runs, relative to the project root; unset, where jrs runs
 retries = 2                                  # run failed tests again; optional
 forks = 4                                    # test JVMs to split the classes among; jrs picks unless set
 coverage-minimum = { line = 0.80, branch = 0.70 }   # for `jrs test --coverage`; optional
@@ -388,9 +389,10 @@ jrs was started. Both take the placeholders a task does (`{target}`,
 `{free-port.<name>}`: a TCP port nothing listens on, picked when the command
 starts and the same for every value that names it, so a test server's port
 and the URL built from it agree (`PORT = "{free-port.web}"`,
-`URL = "http://localhost:{free-port.web}"`). There is no `test.cwd`: the test
-JVM runs where jrs does. `env` and `cwd` belong to `jrs run` and `jrs test`,
-so an image's launchers do not take them.
+`URL = "http://localhost:{free-port.web}"`). `test.cwd` (and a suite's `cwd`)
+set where their JVMs run, relative to the project root; unset, they run where
+jrs does. `env` and `cwd` belong to `jrs run` and `jrs test`, so an image's
+launchers do not take them.
 
 `share-classes = "archive"` starts the test JVM from a class-data-sharing
 archive of the dependency jars, as jrs already does for the compilers, and so
@@ -1113,6 +1115,7 @@ test-dir = "src/e2e/java"                    # required
 test-resource-dir = "src/e2e/resources"      # beside test-dir unless set
 jvm-args = ["--enable-preview", "-Dplaywright.headless=true"]
 env = { BASE_URL = "http://localhost:8080" }
+cwd = "work"                                     # optional, as [test]'s
 forks = 1                                    # optional, as [test]'s
 retries = 0                                  # optional, as [test]'s
 ```
@@ -1868,8 +1871,8 @@ before all of them, which `jrs test` and `jrs run` pass through too; on
 The `jacoco` plugin's `toolVersion` becomes `test.jacoco-version`.
 
 `environment` and `workingDir` on Gradle's `run` and `test` tasks become
-`run.env`, `run.cwd` and `test.env` when they are literals. A `-javaagent:` in
-`jvmArgs` is a path into Gradle's cache, so it is reported, except for
+`run.env`, `run.cwd`, `test.env` and `test.cwd` when they are literals. A
+`-javaagent:` in `jvmArgs` is a path into Gradle's cache, so it is reported, except for
 Mockito's own recipe, which becomes
 `test.java-agents = ["org.mockito:mockito-core"]`.
 

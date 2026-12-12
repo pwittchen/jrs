@@ -1804,6 +1804,9 @@ fn the_jvm_environment_is_checked_like_a_tasks() {
         ("[run]\ncwd = '{classpath}'", "`run.cwd`", "not a path"),
         ("[run]\ncwd = '{jar}'", "`run.cwd`", "no jar"),
         ("[run]\ncwd = 3", "`run.cwd`", "must be a string"),
+        ("[test]\ncwd = '{classpath}'", "`test.cwd`", "not a path"),
+        ("[test]\ncwd = '{jar}'", "`test.cwd`", "no jar"),
+        ("[test]\ncwd = 3", "`test.cwd`", "must be a string"),
     ];
     for (table, key, why) in cases {
         let err = parse(&format!("{JVM_HEAD}{table}\n")).unwrap_err();
@@ -1817,13 +1820,10 @@ fn the_jvm_environment_is_checked_like_a_tasks() {
     ))
     .unwrap_err();
     assert!(err.to_string().contains("set for every task"), "{err}");
-    // `test.cwd` is not a key: it warns, as every unknown key does.
+    // `test.cwd` is a key now, checked as `run.cwd` is.
     let m = parse(&format!("{JVM_HEAD}[test]\ncwd = 'x'\n")).unwrap();
-    assert!(
-        m.warnings.iter().any(|w| w.contains("test.cwd")),
-        "{:?}",
-        m.warnings
-    );
+    assert!(m.warnings.is_empty(), "{:?}", m.warnings);
+    assert_eq!(m.test.cwd.as_ref().unwrap().raw, "x");
 }
 
 #[test]
