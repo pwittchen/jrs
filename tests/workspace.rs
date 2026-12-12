@@ -119,6 +119,27 @@ fn members_build_in_dependency_order_and_the_application_runs() {
     assert!(err.contains("Running demo.app.Main"), "{err}");
 }
 
+/// A member whose last source is deleted compiles nothing on the next build,
+/// and its old class does not survive it on dependents' classpaths.
+#[test]
+fn a_member_whose_last_source_is_deleted_leaves_no_class() {
+    let _toolchain = require_jdk!();
+    let scratch = Scratch::new("ws-emptied");
+    let root = workspace(&scratch);
+    let (code, _, err) = jrs(&scratch, &root, &["build"]);
+    assert_eq!(code, 0, "{err}");
+    let class = root.join("tool/target/classes/demo/tool/Tool.class");
+    assert!(class.is_file(), "built the first time: {err}");
+
+    std::fs::remove_file(root.join("tool/src/main/java/demo/tool/Tool.java")).unwrap();
+    let (code, _, err) = jrs(&scratch, &root, &["build"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        !class.exists(),
+        "the deleted source's class is swept: {err}"
+    );
+}
+
 #[test]
 fn a_fat_jar_carries_its_sibling_members_classes() {
     let toolchain = require_jdk!();

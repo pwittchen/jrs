@@ -552,6 +552,12 @@ impl<'a> Session<'a> {
             // The empty directory matters: dependents put this member's classes
             // dir on their classpaths, and a missing one warns on every compile.
             std::fs::create_dir_all(project.classes_dir()).path(project.classes_dir())?;
+            // Nothing compiles, so nothing sweeps classes whose sources are gone:
+            // a member whose last source was deleted would otherwise leave them
+            // on every dependent's classpath.
+            for class in project::find_by_extension(&project.classes_dir(), "class")? {
+                std::fs::remove_file(&class).path(&class)?;
+            }
             self.ui.phase(
                 "Fresh",
                 format!("{} v{}", self.manifest.name, self.manifest.version),
