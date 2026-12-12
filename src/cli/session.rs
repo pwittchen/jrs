@@ -549,6 +549,9 @@ impl<'a> Session<'a> {
         // Gradle allows it, and so does a workspace here. There is nothing to
         // compile then, and an empty unit would only report itself stale.
         let outcome = if sources.is_empty() {
+            // The empty directory matters: dependents put this member's classes
+            // dir on their classpaths, and a missing one warns on every compile.
+            std::fs::create_dir_all(project.classes_dir()).path(project.classes_dir())?;
             self.ui.phase(
                 "Fresh",
                 format!("{} v{}", self.manifest.name, self.manifest.version),

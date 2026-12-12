@@ -105,6 +105,10 @@ fn members_build_in_dependency_order_and_the_application_runs() {
             .is_file()
     );
     assert!(
+        root.join("pack/target/classes/pack.properties").is_file(),
+        "the resource-only member's classes directory exists, with its resources in it"
+    );
+    assert!(
         !root.join("app/jrs.lock").exists(),
         "a member has no lockfile of its own"
     );
