@@ -2589,6 +2589,13 @@ the conventional declarative subset, and is explicit about the fact:
   `[dependencies]`; `compileOnly` and `runtimeOnly` → `[dependencies]` as
   `compile-only` and `runtime-only`, and both of one library as a plain entry;
   `testImplementation`, `testRuntimeOnly` → `[dev-dependencies]`).
+- `integrationImplementation`, `integrationApi`, `integrationCompileOnly` and
+  `integrationRuntimeOnly` (and the old `integrationCompile` and
+  `integrationRuntime`), named after the source set a `Test` task runs (below)
+  → that suite's `[test.suites.<name>.dependencies]`, a `compileOnly` or
+  `runtimeOnly` one as a plain entry, since a suite has one classpath; a
+  `project(":x")` in a multi-project build becomes a member by `path` there
+  too.
 - `files('libs/a.jar')` and `fileTree(dir: 'libs', include: ['*.jar'])` with
   literal arguments → local jars (§8.8), named after their files. A `fileTree`
   is expanded to the jars it holds when jrs migrates, one entry each, with a

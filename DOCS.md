@@ -1911,7 +1911,12 @@ named after the task, less a leading `test`: `testE2e` becomes `e2e`,
 `assemble` or `bootJar` becomes a `pre-compile` hook, the earliest point
 before all of them, which `jrs test` and `jrs run` pass through too; on
 `bootRun` it becomes `pre-run`, or nothing if `pre-compile` has it already.
-The `jacoco` plugin's `toolVersion` becomes `test.jacoco-version`.
+The `jacoco` plugin's `toolVersion` becomes `test.jacoco-version`. What the
+suite's source set declares in its own configurations — `integrationImplementation`,
+`integrationApi`, `integrationCompileOnly`, `integrationRuntimeOnly` — becomes
+the suite's `[test.suites.<name>.dependencies]`, a `compileOnly` or
+`runtimeOnly` one as a plain entry, since a suite has one classpath, and a
+`project(":x")` in a multi-project build as a member by `path`.
 
 `environment` and `workingDir` on Gradle's `run` and `test` tasks become
 `run.env`, `run.cwd` and `test.env` when they are literals. A `-javaagent:` in

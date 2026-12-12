@@ -447,6 +447,9 @@ before, with what the build shares in reach.
   reported per member, as an unknown plugin is.
 - `project(":core")` and `projects.core` dependencies become path
   dependencies, in the configuration's scope.
+- A source set's own configurations (`integrationImplementation`) become the
+  suite's dependencies, and a `project(":x")` in one becomes the member by
+  `path` in the suite's table.
 - A version catalog at the root becomes shared `[managed]` entries: each
   library a member uses goes in the root's `[managed]`, and the members'
   declarations lose their versions to it.
