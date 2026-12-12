@@ -730,11 +730,18 @@ impl<'a> Driver<'a> {
                         .max_by_key(|k| (remaining[*k], std::cmp::Reverse(*k)));
                     // A cycle leaves every one of its members waiting for
                     // another, so nothing is ever ready. The first round
-                    // starts the earliest waiting member anyway, as Gradle
-                    // compiles each project once, in some order.
+                    // starts the waiting member with the fewest upstream
+                    // members still pending, so providers of a cycle compile
+                    // before their consumers wherever the order allows it.
                     let ready = ready.or_else(|| {
                         best_effort
-                            .then(|| (0..todo.len()).find(|k| waiting[*k].is_some()))
+                            .then(|| {
+                                (0..todo.len())
+                                    .filter(|k| waiting[*k].is_some())
+                                    .min_by_key(|k| {
+                                        upstream[*k].iter().filter(|u| !done.contains(u)).count()
+                                    })
+                            })
                             .flatten()
                     });
                     let Some(k) = ready else { break };
