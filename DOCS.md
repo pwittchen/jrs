@@ -1103,7 +1103,10 @@ the projects that pin its version.
 JUnit XML reports land in `target/test-reports`, where CI systems look for
 them. `[test] jvm-args` sets the test JVM's arguments, and `[test] env` and
 `java-agents` its environment and agents (see
-[`[run]`, `[test]` and `[package]`](#run-test-and-package)).
+[`[run]`, `[test]` and `[package]`](#run-test-and-package)). When the arguments
+would not fit one command line — a few hundred workspace members do that on
+Windows — they go into an `@argfile` under `target/.jrs` instead, which the
+launcher expands before it starts.
 
 **Test suites.**
 

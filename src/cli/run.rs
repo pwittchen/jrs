@@ -72,7 +72,11 @@ impl Session<'_> {
         }
         Ok(Launch {
             java: toolchain.java,
-            args: runner::java_args(&jvm_args, &classpath, &main_class, args),
+            args: crate::toolchain::java_arguments(
+                &self.project().work_dir(),
+                "run.args",
+                &runner::java_args(&jvm_args, &classpath, &main_class, args),
+            )?,
             environment,
             main_class,
         })

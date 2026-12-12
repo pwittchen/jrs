@@ -427,6 +427,51 @@ fn cycles_through_runtime_and_test_edges_build() {
     );
 }
 
+/// A program whose runtime classpath runs past what the OS accepts as one
+/// command line: Windows refuses it outright, so the launcher gets an
+/// `@argfile`, and the program still runs.
+#[test]
+fn a_program_with_a_workspace_sized_classpath_runs() {
+    let _toolchain = require_jdk!();
+    let scratch = Scratch::new("ws-long-classpath");
+    // A few hundred source-less members, each contributing a classpath entry.
+    let count = 420;
+    let mut listed = vec!["\"app\"".to_string()];
+    let mut deps = String::new();
+    for i in 0..count {
+        listed.push(format!("\"m{i}\""));
+        deps.push_str(&format!(
+            "m{i} = {{ path = \"../m{i}\", runtime-only = true }}\n"
+        ));
+        scratch.write(
+            &format!("ws/m{i}/jrs.toml"),
+            &format!("[project]\nname = \"m{i}\"\nversion = \"1\"\n"),
+        );
+    }
+    scratch.write(
+        "ws/jrs.toml",
+        &format!(
+            "[workspace]\nmembers = [{}]\n\n[java]\nsource = 17\n",
+            listed.join(", ")
+        ),
+    );
+    scratch.write(
+        "ws/app/jrs.toml",
+        &format!(
+            "[project]\nname = \"app\"\nversion = \"1\"\nmain-class = \"demo.app.Main\"\n\n\
+             [dependencies]\n{deps}"
+        ),
+    );
+    scratch.write(
+        "ws/app/src/main/java/demo/app/Main.java",
+        "package demo.app;\n\npublic class Main {\n\
+         public static void main(String[] args) { System.out.println(\"hello\"); }\n}\n",
+    );
+    let (code, out, err) = jrs(&scratch, &scratch.join("ws"), &["run"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out.trim(), "hello");
+}
+
 #[test]
 fn the_metadata_lists_every_member_with_its_modules() {
     let scratch = Scratch::new("ws-metadata");
