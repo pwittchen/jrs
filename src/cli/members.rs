@@ -509,7 +509,6 @@ impl<'a> Driver<'a> {
             .filter(|i| !self.is_built(*i))
             .collect();
         let mut round = 0;
-        let mut attempts = 0;
         let mut failed_once: HashSet<usize> = HashSet::new();
         loop {
             if pending.is_empty() {
@@ -542,13 +541,10 @@ impl<'a> Driver<'a> {
             round += 1;
             let built_any = pending.iter().any(|i| self.is_built(*i));
             pending.retain(|i| !self.is_built(*i));
-            attempts += 1;
-            // A round that built nothing yet left members untouched (the
-            // scheduler starts no more once one fails) still made progress
-            // worth retrying: the next round starts them. Every round of a
-            // workspace starts at least one member, so the count of pending
-            // ones bounds the retries.
-            if !built_any && attempts >= pending.len() {
+            // A round that built nothing leaves every member as it found it,
+            // so the next would repeat it. One that built something may have
+            // unblocked a member that failed early, which the next retries.
+            if !built_any {
                 return result;
             }
         }
