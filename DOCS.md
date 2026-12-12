@@ -513,7 +513,8 @@ with `--fat` for a self-contained obfuscated jar.
 
 Each entry maps a `"group:artifact"` coordinate to a version string.
 `[dev-dependencies]` are on the test classpath only and are excluded from a fat
-jar.
+jar. A test suite's own libraries go in its
+[`[test.suites.<name>.dependencies]`](#test-suites) instead.
 
 The long form is a table with a `version` and any of the following:
 
@@ -581,8 +582,9 @@ vendor-api = { path = "libs/vendor-api.jar", compile-only = true }
 The jar has no coordinate, so its key is a name of your choosing (letters,
 digits, `.`, `-` and `_`), and the path is relative to the project root. The
 jar is taken as it is, with no transitive graph. `compile-only` and
-`runtime-only` apply as usual, and in `[dev-dependencies]` the jar is
-test-only. `jrs.lock` records the relative path and pins the jar's SHA-256.
+`runtime-only` apply as usual; in `[dev-dependencies]` the jar is test-only,
+and in a [test suite's](#test-suites) own table it is that suite's alone.
+`jrs.lock` records the relative path and pins the jar's SHA-256.
 The jar is re-hashed on every build, and one that changed under the same name
 fails the build until `jrs update` pins it again. A missing jar is an error
 that names its path. `jrs tree` shows it as `ojdbc = libs/ojdbc11.jar`,
@@ -681,7 +683,7 @@ local = { url = "file://~/.m2/repository", groups = ["com.acme"] }
 | `jrs doc` | Generate API docs into `target/doc`: Javadoc, or Scaladoc / Groovydoc for Scala and Groovy code. |
 | `jrs clean` | Remove `target/`. |
 | `jrs tree [--depth <n>] [--why <artifact>] [--tool <name>] [--task <name>]` | Print the resolved dependency graph, every path that leads to one artifact, a compiler's own graph (`kotlin-compiler`, `scala-compiler`, `groovy-compiler`), the obfuscator's (`obfuscator`), or a task's. |
-| `jrs classpath [--test \| --runtime]` | Print the resolved classpath, for editors and `java -cp "$(jrs classpath)"`. |
+| `jrs classpath [--test \| --runtime \| --suite <name>]` | Print the resolved classpath, for editors and `java -cp "$(jrs classpath)"`; with `--suite`, a [test suite's](#test-suites). |
 | `jrs update` | Re-resolve and rewrite `jrs.lock`. |
 | `jrs verify` | Re-hash the cached dependency jars against the checksums in `jrs.lock`. |
 | `jrs outdated` | List declared dependencies and `[managed]` versions that have newer releases. |
@@ -831,8 +833,9 @@ numbers go to `target/.jrs/timings.txt` as tab-separated columns, even under
 `jrs metadata` prints the project model as JSON on stdout, the way
 `cargo metadata` does. It includes the source and resource roots for each
 language, the output directories, the compile, runtime and test classpaths
-(each jar with its coordinate), the JDK and `--release`, the main class and
-the tasks. It resolves the dependencies but never compiles. `--no-deps` skips
+(each jar with its coordinate), each [test suite](#test-suites)'s sources and
+classpath under `suites`, the JDK and `--release`, the main class and the
+tasks. It resolves the dependencies but never compiles. `--no-deps` skips
 resolution. [SPEC §5.4](SPEC.md#54-the-project-model-jrs-metadata-and-jrs-fetch)
 has the full schema. `jrs fetch` downloads everything a build needs without
 building, the tools of its tasks included, which warms a CI cache for
@@ -1115,17 +1118,59 @@ jvm-args = ["--enable-preview", "-Dplaywright.headless=true"]
 env = { BASE_URL = "http://localhost:8080" }
 forks = 1                                    # optional, as [test]'s
 retries = 0                                  # optional, as [test]'s
+
+[test.suites.e2e.dependencies]               # optional: libraries of its own
+"com.microsoft.playwright:playwright" = "1.49.0"
+"org.testcontainers:postgresql" = {}         # versioned by [managed]
+fixtures = { path = "../fixtures" }          # another member of a workspace
 ```
 
 A suite is a second set of tests with sources of its own — integration or
 end-to-end tests, Gradle's extra source set with a `Test` task over it.
 `jrs test --suite e2e` compiles it into `target/suites/e2e/classes` against
-the main classes, the default test classes and the test classpath, copies its
-resources beside them, and runs it with its own `jvm-args` and `env`, not
-`[test]`'s; `test.java-agents` and `test.jacoco-version` still apply. Its
-reports go to `target/suites/e2e/test-reports`, so `--rerun-failed` reruns
-the suite's failures. Plain `jrs test` never runs a suite, and the suites use
-the dev-dependencies: there is no per-suite dependency table.
+the main classes, the default test classes and the test classpath, and the
+suite's own dependencies on top of them, copies its resources beside them, and
+runs it with its own `jvm-args` and `env`, not `[test]`'s;
+`test.java-agents` and `test.jacoco-version` still apply. Its reports go to
+`target/suites/e2e/test-reports`, so `--rerun-failed` reruns the suite's
+failures. Plain `jrs test` never runs a suite.
+
+`[test.suites.<name>.dependencies]` takes what [`[dependencies]`](#dependencies-and-dev-dependencies)
+does: a coordinate with a version, `exclusions` and a `classifier`, a version
+left out for [`[managed]`](#managed) to give, a jar kept in the project, and,
+in a workspace, another member by `path`. Only `compile-only` and
+`runtime-only` are refused, since a suite compiles and runs against one
+classpath, as the tests do. What it names is on that suite's classpath alone:
+not on the default tests', not on another suite's, not on the one the main
+sources compile against, and in nothing `jrs package` writes. So a default
+test that uses a suite's library does not compile, as in Gradle, where
+`integrationImplementation` extends `testImplementation` and not the other
+way round.
+
+The suite's libraries join the project's one resolution and `jrs.lock`. What
+the main sources and the default tests need is settled first, as it is without
+suites, and a suite adds libraries to that without moving any of it: a suite
+that asks for another version of a library they already reach gets theirs,
+with a warning that names the suite. Between suites, nearest-wins decides as
+it does everywhere, the suite declared first winning a tie, so a library two
+suites ask for at different versions is resolved once, and both get that
+version. The lockfile marks what only suites reach with `classpath = "suite"`
+and `suites = ["e2e"]`, and lists each suite's own entries in
+`suite-roots = { e2e = ["group:artifact"] }`; a manifest whose suites declare
+nothing has the lockfile it always had, byte for byte.
+
+In a [workspace](#workspaces), a suite's `path` entry names another member,
+which is built before the member whose suite names it, as a
+`[dev-dependencies]` member is, so two members cannot name each other this way
+and in `[dependencies]` at once. Its classes and what it depends on are on
+that suite's classpath alone, and a member that depends on the suite's own
+member does not get them.
+
+`jrs classpath --suite e2e` prints a suite's classpath, `jrs tree` marks what
+only a suite brings in `(suite e2e)`, and `jrs metadata` lists each suite
+under `suites`, with its classpath. `jrs add` and `jrs remove` edit
+`[dependencies]` and `[dev-dependencies]` only, so a suite's table is written
+by hand.
 
 **Only what a change reaches.** `jrs test` remembers the class directories as
 the last run left them, in `target/.jrs/test.tested`, and runs only the test
@@ -1505,7 +1550,8 @@ api = { path = "../api" }
   nothing under it takes the root's version.
 - **Depending on a member** is a `path` to its directory, keyed by its
   `project.name`, in `[dependencies]` (with `compile-only` or `runtime-only` if
-  needed) or `[dev-dependencies]`. Its classes go where its jar would, and its
+  needed), `[dev-dependencies]` or a [test suite's](#test-suites) own
+  dependencies. Its classes go where its jar would, and its
   own dependencies come with it, as a jar's transitive ones do. Members that
   depend on each other in a cycle are an error that names the cycle.
 - **One lockfile.** `jrs.lock` lives at the root and pins one version of every
@@ -1616,7 +1662,7 @@ consumer needs none of the library's `[managed]`:
 | `compile-only = true` | scope `provided` |
 | `runtime-only = true` | scope `runtime` |
 | `classifier`, `exclusions` | `<classifier>`, `<exclusions>` |
-| `[dev-dependencies]` | left out |
+| `[dev-dependencies]`, a test suite's `[test.suites.<name>.dependencies]` | left out |
 | a local jar (`path = ...`) | refused, with exit code `2`: nothing could resolve it |
 
 The project that uses the library names the repository and depends on it:

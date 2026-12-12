@@ -123,13 +123,17 @@ api = { path = "../api", compile-only = true }
 
 [dev-dependencies]
 testing = { path = "../testing" }
+
+[test.suites.integration.dependencies]
+harness = { path = "../harness" }
 ```
 
 - The key is the member's `project.name`; the `path` is its directory,
   relative to this manifest's. A `path` that ends in `.jar` is still a local
   jar (SPEC §8.8), so the two cannot be confused.
 - `compile-only` and `runtime-only` mean what they mean for a jar. A member
-  named in `[dev-dependencies]` is on the test classpath only.
+  named in `[dev-dependencies]` is on the test classpath only, and one named
+  in a test suite's own `dependencies` (SPEC §10.2) on that suite's (§4.3).
 - A path that names no member, or a member by another name, is an error
   naming both; so is a member that depends on itself, and a cycle, which is
   named as the path it is: `the workspace's members depend on each other in a
@@ -151,15 +155,29 @@ A member's own dependencies join a dependent's graph **as a jar's transitive
 ones do**. With `via` the classpath the dependent reaches the member on, and
 `declared` how the member declares its dependency:
 
-| `declared` → | plain | `runtime-only` | `compile-only` | dev |
-| --- | --- | --- | --- | --- |
-| `via` plain | plain | runtime | — | — |
-| `via` runtime | runtime | runtime | — | — |
-| `via` compile-only | compile-only | compile-only | — | — |
-| `via` dev | dev | dev | — | — |
+| `declared` → | plain | `runtime-only` | `compile-only` | dev | suite |
+| --- | --- | --- | --- | --- | --- |
+| `via` plain | plain | runtime | — | — | — |
+| `via` runtime | runtime | runtime | — | — | — |
+| `via` compile-only | compile-only | compile-only | — | — | — |
+| `via` dev | dev | dev | — | — | — |
+| `via` suite | suite | suite | — | — | — |
 
 The same rule carries a member's own module dependencies, so `app → api →
 core` puts `core`'s classes on `app`'s classpath too (`workspace::carried`).
+A member's `[test.suites]` members are its own business: no dependent gets
+them, as none gets its `[dev-dependencies]` members.
+
+### 4.3 What a suite names
+
+A member named in a test suite's own `[test.suites.<name>.dependencies]` is
+built before the member that has the suite, exactly as one in
+`[dev-dependencies]` is: the same edge in the build order and the same cycle
+error, so a suite of `a` that names `b`, which depends on `a`, is `a → b → a`.
+Its classes go on that suite's classpath, and on no other: not the default
+tests', not another suite's, not what is run or packaged. What it declares
+comes with it on that classpath (§4.2, `via` suite), and the entry takes
+neither `compile-only` nor `runtime-only`, since a suite's classpath is one.
 
 ## 5. One lockfile
 
@@ -168,7 +186,10 @@ core` puts `core`'s classes on `app`'s classpath too (`workspace::carried`).
 The workspace has **one** `jrs.lock`, at the root. It is the resolution of
 one manifest, the *aggregate* (`Workspace::aggregate`): every member's
 dependencies, members in declaration order and each member's in its own,
-dev-dependencies after them; the union of the members' `[managed]` and
+dev-dependencies after them, and then each member's suites' own, those of one
+name merged into one suite (a library two members' suites declare at two
+versions is taken at the first one's, with the same warning); the union of
+the members' `[managed]` and
 `[repositories]`; and each compiler, task graph, obfuscator and pinned agent
 the members ask for. Nearest-wins mediation then runs **once** over the whole
 workspace, so two members can never link against two versions of one library.
@@ -199,6 +220,10 @@ upstream members' at depth 2. Exclusions are the member's own: the aggregate
 keeps an exclusion only when every member that declares the coordinate makes
 it, and each share applies its own while it walks.
 
+A member's own suites' libraries are in its share on the `suite` classpath,
+each with the suites that name it; the members its suites name (§4.3) reach
+it for those suites only.
+
 ### 5.3 The file
 
 A workspace's lockfile says `version = 3` and lists the members' directories
@@ -211,7 +236,9 @@ members = ["core", "api", "app"]
 ```
 
 Everything else is the format SPEC §4.4 describes; `[[tool]]` blocks do not
-take it back to 2. `manifest-checksum` is the aggregate's, so a change to any
+take it back to 2, and the `suites` and `suite-roots` lines of a suite's
+libraries are the aggregate's, a suite's name standing for every member's
+suite of that name. `manifest-checksum` is the aggregate's, so a change to any
 member's dependencies re-resolves. A member never has a `jrs.lock` of its
 own, and a single-module project keeps its lockfile byte for byte.
 
@@ -370,8 +397,8 @@ Each member's model is the single-project model of SPEC §5.4, its
 `project.lockfile` the root's, with two keys after `tasks`: `workspace`, the
 root's directory, and `modules`, the members it depends on, nearest first,
 each with its `name`, `version`, `root`, `output` (its classes directory),
-`classpath` (`compile`, `provided`, `runtime` or `test`) and whether it is
-`direct`. With `-p` or from inside a member, `jrs metadata` prints that
+`classpath` (`compile`, `provided`, `runtime`, `test` or `suite`) and whether it is
+`direct`; a `suite` one also has `suites`, the names of the suites whose classpath it is on. With `-p` or from inside a member, `jrs metadata` prints that
 member's model alone. A single project's model is unchanged, byte for byte.
 
 The IntelliJ plugin reads either: it sets up one IntelliJ module per member,

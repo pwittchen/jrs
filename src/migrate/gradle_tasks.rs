@@ -1405,6 +1405,8 @@ fn read_suites(top: &[Stmt], out: &mut Manifest, report: &mut Report) -> Vec<Str
             env: Vec::new(),
             retries: 0,
             forks: 0,
+            dependencies: Vec::new(),
+            modules: Vec::new(),
         });
         translated.push(gradle);
     }

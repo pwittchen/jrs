@@ -816,6 +816,7 @@ mod tests {
         let package = |artifact: &str| ResolvedPackage {
             coord: Coord::new("org.jetbrains.kotlin", artifact, "2.4.20"),
             classpath: Classpath::Compile,
+            suites: Vec::new(),
             packaging: "jar".into(),
             depth: 1,
             direct: true,
@@ -833,6 +834,7 @@ mod tests {
             ],
             roots: Vec::new(),
             test_roots: Vec::new(),
+            suite_roots: Vec::new(),
             warnings: Vec::new(),
             downloaded: 0,
             local: Vec::new(),
@@ -1135,6 +1137,7 @@ mod tests {
                 .map(|gav| ResolvedPackage {
                     coord: Coord::parse(gav).unwrap(),
                     classpath: Classpath::Compile,
+                    suites: Vec::new(),
                     packaging: "jar".into(),
                     depth: 2,
                     direct: false,

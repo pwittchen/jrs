@@ -133,7 +133,7 @@ impl<'a> Session<'a> {
         for warning in &manifest.warnings {
             ui.warn(warning);
         }
-        if let Some(module) = manifest.modules.first() {
+        if let Some(module) = manifest.module_dependencies().next() {
             return Err(JrsError::manifest(format!(
                 "{}: `{}` is a path dependency on another module, `{}`, which only a \
                  workspace can build\n\nadd a jrs.toml above both with:\n\n    \
@@ -221,10 +221,7 @@ impl<'a> Session<'a> {
     /// whose classpath `include` takes, nearest first: they go where their
     /// jars would, ahead of the jars (`specs/WORKSPACES.md` §4).
     pub(super) fn upstream_dirs(&self, include: impl Fn(Classpath) -> bool) -> Vec<PathBuf> {
-        self.member
-            .iter()
-            .flat_map(|m| &m.upstream)
-            .filter(|u| include(u.classpath))
+        self.upstream_where(|u| include(u.classpath))
             .map(|u| u.classes_dir.clone())
             .collect()
     }
@@ -237,13 +234,38 @@ impl<'a> Session<'a> {
         &self,
         include: impl Fn(Classpath) -> bool,
     ) -> Result<Option<String>> {
-        let mut api = String::new();
-        for upstream in self
-            .member
+        Self::api_of(self.upstream_where(|u| include(u.classpath)))
+    }
+
+    /// [`upstream_dirs`](Self::upstream_dirs) for the test suite `suite`: the
+    /// members the default tests see, and the ones only a suite names that
+    /// name this one.
+    pub(super) fn suite_upstream_dirs(&self, suite: &str) -> Vec<PathBuf> {
+        self.upstream_where(|u| u.sees_suite(suite))
+            .map(|u| u.classes_dir.clone())
+            .collect()
+    }
+
+    /// [`upstream_api`](Self::upstream_api) for the members a suite sees.
+    pub(super) fn suite_upstream_api(&self, suite: &str) -> Result<Option<String>> {
+        Self::api_of(self.upstream_where(|u| u.sees_suite(suite)))
+    }
+
+    fn upstream_where(
+        &self,
+        include: impl Fn(&crate::workspace::Upstream) -> bool,
+    ) -> impl Iterator<Item = &crate::workspace::Upstream> {
+        self.member
             .iter()
             .flat_map(|m| &m.upstream)
-            .filter(|u| include(u.classpath))
-        {
+            .filter(move |u| include(u))
+    }
+
+    fn api_of<'u>(
+        upstream: impl Iterator<Item = &'u crate::workspace::Upstream>,
+    ) -> Result<Option<String>> {
+        let mut api = String::new();
+        for upstream in upstream {
             let _ = writeln!(
                 api,
                 "{} {}",
@@ -899,7 +921,14 @@ impl<'a> Session<'a> {
             }
             return Ok(resolution);
         }
-        let declared = manifest.dependencies.len() + manifest.dev_dependencies.len();
+        let declared = manifest.dependencies.len()
+            + manifest.dev_dependencies.len()
+            + manifest
+                .test
+                .suites
+                .iter()
+                .map(|s| s.dependencies.len())
+                .sum::<usize>();
         let tasks_with_tools: Vec<&TaskDef> = manifest
             .tasks
             .iter()

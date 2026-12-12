@@ -768,6 +768,197 @@ fn members_tested_at_once_print_what_one_at_a_time_does() {
     );
 }
 
+/// Passes only on a classpath without `demo.harness.Harness` and `demo.core.Core`.
+fn lacks_the_harness(class: &str, method: &str) -> String {
+    format!(
+        "package demo.app;\n\nimport org.junit.jupiter.api.Test;\n\n\
+         class {class} {{\n    @Test\n    void {method}() {{\n        \
+         for (String name : new String[] {{\"demo.harness.Harness\", \"demo.core.Core\"}}) {{\n            \
+         try {{\n                Class.forName(name);\n            }} \
+         catch (ClassNotFoundException e) {{\n                continue;\n            }}\n            \
+         throw new AssertionError(name + \" is on this classpath\");\n        }}\n    }}\n}}\n"
+    )
+}
+
+/// A member a suite names by `path` is built before the suite compiles, and
+/// its classes go on that suite's classpath with what it depends on, and on
+/// no other test classpath: not the default tests', not another suite's, and
+/// not a dependent member's.
+#[test]
+fn a_member_a_suite_names_is_built_first_and_seen_by_that_suite_only() {
+    let toolchain = require_jdk!();
+    let scratch = Scratch::new("ws-suite-member");
+    let repo = FixtureRepo::new(&scratch);
+    repo.publish_fake_launcher(&scratch, &toolchain);
+    scratch.write(
+        "ws/jrs.toml",
+        &format!(
+            "[workspace]\nmembers = [\"cli\", \"app\", \"harness\", \"core\"]\n\n\
+             [java]\nsource = 17\n\n{}",
+            repo.manifest_section()
+        ),
+    );
+    scratch.write(
+        "ws/core/jrs.toml",
+        "[project]\nname = \"core\"\nversion = \"1.0.0\"\n",
+    );
+    scratch.write(
+        "ws/core/src/main/java/demo/core/Core.java",
+        "package demo.core;\n\npublic class Core {\n    \
+         public static String name() { return \"core\"; }\n}\n",
+    );
+    scratch.write(
+        "ws/harness/jrs.toml",
+        "[project]\nname = \"harness\"\nversion = \"1.0.0\"\n\n\
+         [dependencies]\ncore = { path = \"../core\" }\n",
+    );
+    scratch.write(
+        "ws/harness/src/main/java/demo/harness/Harness.java",
+        "package demo.harness;\n\npublic class Harness {\n    \
+         public static String name() { return \"harness on \" + demo.core.Core.name(); }\n}\n",
+    );
+    scratch.write(
+        "ws/app/jrs.toml",
+        &format!(
+            "[project]\nname = \"app\"\nversion = \"1.0.0\"\n\n\
+             [dev-dependencies]\n\
+             \"org.junit.platform:junit-platform-console-standalone\" = \"{}\"\n\n\
+             [test.suites.it]\ntest-dir = \"src/it/java\"\n\n\
+             [test.suites.it.dependencies]\nharness = {{ path = \"../harness\" }}\n\n\
+             [test.suites.e2e]\ntest-dir = \"src/e2e/java\"\n",
+            common::FAKE_LAUNCHER_6
+        ),
+    );
+    scratch.write(
+        "ws/app/src/main/java/demo/app/App.java",
+        "package demo.app;\n\npublic class App {\n    public static String name() { return \"app\"; }\n}\n",
+    );
+    scratch.write(
+        "ws/app/src/test/java/demo/app/AppTest.java",
+        &lacks_the_harness("AppTest", "defaultTestsDoNotSeeTheHarness"),
+    );
+    scratch.write(
+        "ws/app/src/it/java/demo/app/HarnessTest.java",
+        "package demo.app;\n\nimport org.junit.jupiter.api.Test;\n\n\
+         class HarnessTest {\n    @Test\n    void suiteSeesTheHarness() {\n        \
+         if (!\"harness on core\".equals(demo.harness.Harness.name())) \
+         throw new AssertionError(\"harness\");\n        \
+         if (!\"core\".equals(demo.core.Core.name())) throw new AssertionError(\"core\");\n    }\n}\n",
+    );
+    scratch.write(
+        "ws/app/src/e2e/java/demo/app/E2eTest.java",
+        &lacks_the_harness("E2eTest", "anotherSuiteDoesNotSeeTheHarness"),
+    );
+    scratch.write(
+        "ws/cli/jrs.toml",
+        "[project]\nname = \"cli\"\nversion = \"1.0.0\"\n\n\
+         [dependencies]\napp = { path = \"../app\" }\n",
+    );
+    scratch.write(
+        "ws/cli/src/main/java/demo/cli/Cli.java",
+        "package demo.cli;\n\npublic class Cli {\n    \
+         public static String name() { return demo.app.App.name(); }\n}\n",
+    );
+    let root = scratch.join("ws");
+
+    let (code, stdout, err) = jrs(&scratch, &root, &["-p", "app", "test", "--suite", "it"]);
+    assert_eq!(code, 0, "{stdout}\n{err}");
+    assert!(stdout.contains("suiteSeesTheHarness"), "{stdout}");
+    assert!(
+        line_of(&err, "Compiling core v1.0.0") < line_of(&err, "Compiling harness v1.0.0")
+            && line_of(&err, "Compiling harness v1.0.0") < line_of(&err, "Compiling app v1.0.0"),
+        "the suite's member is built before the member whose suite names it:\n{err}"
+    );
+    assert!(
+        !err.contains("cli"),
+        "a dependent of app is not upstream of it: {err}"
+    );
+
+    let (code, stdout, err) = jrs(&scratch, &root, &["-p", "app", "test"]);
+    assert_eq!(code, 0, "{stdout}\n{err}");
+    assert!(
+        stdout.contains("defaultTestsDoNotSeeTheHarness"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("suiteSeesTheHarness"), "{stdout}");
+    let (code, stdout, err) = jrs(&scratch, &root, &["-p", "app", "test", "--suite", "e2e"]);
+    assert_eq!(code, 0, "{stdout}\n{err}");
+    assert!(
+        stdout.contains("anotherSuiteDoesNotSeeTheHarness"),
+        "{stdout}"
+    );
+
+    let entries = |member: &str, args: &[&str]| -> Vec<std::path::PathBuf> {
+        let mut all = vec!["-p", member, "classpath"];
+        all.extend_from_slice(args);
+        let (code, out, err) = jrs(&scratch, &root, &all);
+        assert_eq!(code, 0, "{all:?}: {err}");
+        std::env::split_paths(out.trim()).collect()
+    };
+    let has = |entries: &[std::path::PathBuf], member: &str| {
+        entries
+            .iter()
+            .any(|e| e.ends_with(Path::new(member).join("target/classes")))
+    };
+    let it = entries("app", &["--suite", "it"]);
+    assert!(has(&it, "harness") && has(&it, "core"), "{it:?}");
+    for args in [&["--suite", "e2e"][..], &["--test"], &[]] {
+        let entries = entries("app", args);
+        assert!(
+            !has(&entries, "harness") && !has(&entries, "core"),
+            "{args:?}: {entries:?}"
+        );
+    }
+    let cli = entries("cli", &[]);
+    assert!(has(&cli, "app"), "{cli:?}");
+    assert!(
+        !has(&cli, "harness") && !has(&cli, "core"),
+        "a suite's members stay with the member that has the suite: {cli:?}"
+    );
+
+    let (code, out, err) = jrs(&scratch, &root, &["-p", "app", "metadata", "--no-deps"]);
+    assert_eq!(code, 0, "{err}");
+    let model = jrs::json::Json::parse(&out).unwrap();
+    let modules = model.get("modules").map(jrs::json::Json::items).unwrap();
+    let module = |name: &str| {
+        let found = modules
+            .iter()
+            .find(|m| m.get("name").and_then(|n| n.as_str()) == Some(name))
+            .unwrap();
+        let suites: Vec<&str> = found
+            .get("suites")
+            .map(jrs::json::Json::items)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|s| s.as_str())
+            .collect();
+        (
+            found
+                .get("classpath")
+                .and_then(|c| c.as_str())
+                .unwrap()
+                .to_string(),
+            suites.join(","),
+            matches!(found.get("direct"), Some(jrs::json::Json::Bool(true))),
+        )
+    };
+    assert_eq!(
+        module("harness"),
+        ("suite".to_string(), "it".to_string(), true)
+    );
+    assert_eq!(
+        module("core"),
+        ("suite".to_string(), "it".to_string(), false),
+        "it is on the suite because the member the suite names needs it"
+    );
+    let suites = model.get("suites").map(jrs::json::Json::items).unwrap();
+    let names: Vec<&str> = suites
+        .iter()
+        .filter_map(|s| s.get("name").and_then(|n| n.as_str()))
+        .collect();
+    assert_eq!(names, ["it", "e2e"]);
+}
+
 /// An API change upstream compiles the sources of a dependent that use the
 /// class that changed, not the whole member; a removal compiles what reaches
 /// it, and a member none of whose sources uses it is only re-indexed.

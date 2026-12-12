@@ -1341,6 +1341,7 @@ mod tests {
                 .map(|gav| crate::resolve::ResolvedPackage {
                     coord: Coord::parse(gav).unwrap(),
                     classpath: crate::resolve::Classpath::Test,
+                    suites: Vec::new(),
                     packaging: "jar".into(),
                     depth: 2,
                     direct: false,

@@ -166,10 +166,24 @@ pub(super) fn remove_from(
                 }
             }
             if !removed {
-                return Err(JrsError::usage(format!(
-                    "`{key}` is not declared in {}",
-                    path.display()
-                )));
+                let suites: Vec<String> = session
+                    .manifest
+                    .test
+                    .suites
+                    .iter()
+                    .filter(|s| s.dependencies.iter().any(|d| d.key() == *key))
+                    .map(|s| format!("[{}]", s.dependencies_section()))
+                    .collect();
+                return Err(JrsError::usage(if suites.is_empty() {
+                    format!("`{key}` is not declared in {}", path.display())
+                } else {
+                    format!(
+                        "`{key}` is declared only in {}, which `jrs remove` does not edit: \
+                         delete its line in {} by hand",
+                        suites.join(" and "),
+                        path.display()
+                    )
+                }));
             }
         }
         Ok(text)
