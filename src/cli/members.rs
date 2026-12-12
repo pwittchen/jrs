@@ -518,7 +518,10 @@ impl<'a> Driver<'a> {
             // upstream is done, whatever the outcome, since one of them may
             // only compile after it. Later rounds are strict: a member whose
             // upstream failed waits for it to succeed.
-            let best_effort = round == 0;
+            // Only a pending set that itself has a main-scope cycle needs the
+            // best-effort start: with an acyclic one, a failed member's
+            // dependents must not compile against classes that are missing.
+            let best_effort = round == 0 && self.main_cycle(&pending);
             // A member that failed once goes last: an unattempted one may be
             // what it needs, and in a cycle the order is otherwise arbitrary.
             let mut ordered = pending.clone();
@@ -573,6 +576,40 @@ impl<'a> Driver<'a> {
             work,
             &|_| false,
         )
+    }
+
+    /// Whether `members` depend on each other on their main classpaths: a
+    /// cycle that a build cannot order away.
+    fn main_cycle(&self, members: &[usize]) -> bool {
+        let set: HashSet<usize> = members.iter().copied().collect();
+        let mut state = vec![0u8; self.workspace.members.len()];
+        fn visit(
+            i: usize,
+            members: &[crate::workspace::Member],
+            set: &HashSet<usize>,
+            state: &mut [u8],
+        ) -> bool {
+            state[i] = 1;
+            for (up, classpath) in &members[i].modules {
+                if !set.contains(up) || !(classpath.compiles() || classpath.runs()) {
+                    continue;
+                }
+                match state[*up] {
+                    1 => return true,
+                    0 => {
+                        if visit(*up, members, set, state) {
+                            return true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            state[i] = 2;
+            false
+        }
+        members
+            .iter()
+            .any(|i| state[*i] == 0 && visit(*i, &self.workspace.members, &set, &mut state))
     }
 
     /// Whether any members depend on each other: then a member's build waits
