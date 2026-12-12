@@ -185,6 +185,15 @@ impl Manifest {
             if suite.forks > 0 {
                 let _ = writeln!(s, "forks = {}", suite.forks);
             }
+            if !suite.dependencies.is_empty() || !suite.modules.is_empty() {
+                let _ = writeln!(s, "\n[{}]", suite.dependencies_section());
+                for m in &suite.modules {
+                    let _ = writeln!(s, "{}", render_module(m));
+                }
+                for d in &suite.dependencies {
+                    let _ = writeln!(s, "{}", render_dependency(d));
+                }
+            }
         }
         if !self.package.add_modules.is_empty() || !self.package.native_image_args.is_empty() {
             let _ = writeln!(s, "\n[package]");

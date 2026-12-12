@@ -1,0 +1,6 @@
+[project]
+name = "harness"
+version = "1.0.0"
+
+[dependencies]
+"org.junit.jupiter:junit-jupiter-api" = "5.11.4"

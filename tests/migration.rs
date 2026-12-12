@@ -542,6 +542,28 @@ fn the_gradle_suites_fixture_translates_exactly() {
         migrated.contains("already runs in hooks.pre-compile, which `jrs run` goes through"),
         "{migrated}"
     );
+    assert!(
+        migrated.contains(
+            "org.testcontainers:testcontainers (integrationImplementation, test suite \
+             `integration-test`)"
+        ),
+        "{migrated}"
+    );
+    assert!(
+        migrated.contains(
+            "org.postgresql:postgresql (integrationRuntimeOnly, test suite `integration-test`)"
+        ),
+        "{migrated}"
+    );
+    let parsed =
+        Manifest::parse(&migration.render_manifest(), &dir.join("jrs.toml"), &dir).unwrap();
+    assert!(parsed.warnings.is_empty(), "{:?}", parsed.warnings);
+    assert_eq!(
+        parsed.test.suites[0].dependencies.len(),
+        2,
+        "the suite's libraries are its own, not the dev-dependencies"
+    );
+    assert_eq!(parsed.dev_dependencies.len(), 1);
     let skipped = migration.report.not_migrated.join("\n");
     assert!(!skipped.contains("integrationTest"), "{skipped}");
     assert!(!skipped.contains("sourceSets"), "{skipped}");
@@ -985,6 +1007,41 @@ fn a_gradle_multi_project_build_becomes_a_workspace() {
         "the rest is reported per member: {:?}",
         web.not_migrated
     );
+}
+
+/// A suite's `integrationImplementation project(":harness")` is a member in
+/// the suite's own table, and the workspace it writes loads with that member
+/// upstream of the project, on that suite's classpath alone.
+#[test]
+fn a_gradle_suite_naming_another_project_depends_on_that_member() {
+    let name = "gradle-workspace-suites";
+    let migration = assert_workspace_translates_exactly(name);
+    let app = &migration.members[0].1;
+    assert_eq!(app.manifest.test.suites[0].modules.len(), 1);
+    assert!(
+        app.manifest.modules.is_empty(),
+        "the project's own are none"
+    );
+    let migrated = app.report.migrated.join("\n");
+    assert!(
+        migrated.contains("harness = { path = \"../harness\" } (from project(\":harness\"))"),
+        "{migrated}"
+    );
+
+    let scratch = Scratch::new(&format!("migrated-{name}"));
+    let root = scratch.join(name);
+    copy_dir(&fixtures().join("migrate").join(name), &root);
+    let migration = migrate::plan_workspace(&root, None).unwrap().unwrap();
+    migrate::workspace::write(&migration, &root, true).unwrap();
+    let (workspace, _) = jrs::workspace::Workspace::find(&root.join("jrs.toml"))
+        .unwrap()
+        .unwrap();
+    let app = workspace.member("app").unwrap();
+    let reach = workspace.reach(app);
+    assert_eq!(reach.len(), 1, "{reach:?}");
+    assert_eq!(workspace.members[reach[0].member].manifest.name, "harness");
+    assert_eq!(reach[0].classpath, jrs::resolve::Classpath::Suite);
+    assert_eq!(reach[0].suites, ["integration-test"]);
 }
 
 /// What a workspace migration writes is a workspace jrs loads.

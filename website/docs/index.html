@@ -495,6 +495,11 @@ jrs migrate                # write it; pom.xml / build.gradle stay untouched</pr
   The order is deterministic: direct dependencies first, then transitive ones, each sorted by
   coordinate. <code>jrs classpath</code> prints any of them.
 </p>
+<p>
+  A <a href="#test-config">test suite</a> compiles and runs against the test classpath and the
+  libraries of its own <code>[test.suites.&lt;name&gt;.dependencies]</code>. Those are on that
+  suite's classpath and no other: <code>jrs classpath --suite &lt;name&gt;</code> prints it.
+</p>
 
 <h3>Compile units</h3>
 <p>
@@ -812,7 +817,9 @@ javadoc-args = ["-Xdoclint:none"]</pre>
 <p>
   <code>[dev-dependencies]</code> take the same forms without <code>compile-only</code> or
   <code>runtime-only</code>. Declaring the test framework here is also how <code>jrs test</code>
-  knows what to run: see <a href="#testing">Testing</a>.
+  knows what to run: see <a href="#testing">Testing</a>. A library only one
+  <a href="#test-config">test suite</a> needs goes in that suite's own
+  <code>[test.suites.&lt;name&gt;.dependencies]</code> instead.
 </p>
 
 <h3>SNAPSHOT versions</h3>
@@ -840,7 +847,7 @@ vendor-api = { path = "libs/vendor-api.jar", compile-only = true }
 fixtures = { path = "libs/test-fixtures.jar" }</pre>
 <ul>
   <li>The key is a name of your choosing (letters, digits, <code>.</code>, <code>-</code> and <code>_</code>), since the jar has no coordinate. The path is relative to the project root.</li>
-  <li>The jar is taken as it is, with no transitive graph. <code>compile-only</code> and <code>runtime-only</code> apply as usual.</li>
+  <li>The jar is taken as it is, with no transitive graph. <code>compile-only</code> and <code>runtime-only</code> apply as usual; in <code>[dev-dependencies]</code> it is test-only, and in a test suite's own table that suite's alone.</li>
   <li><code>jrs.lock</code> records the relative path and pins the jar's SHA-256. The jar is re-hashed on every build, and one that changed under the same name fails the build until <code>jrs update</code> pins it again. A missing jar is an error naming its path.</li>
   <li><code>jrs tree</code> shows it as <code>ojdbc = libs/ojdbc11.jar</code>, <code>jrs remove ojdbc</code> removes it, and <code>jrs outdated</code> skips it.</li>
 </ul>
@@ -1009,15 +1016,39 @@ share-classes = true
 
 [test.suites.e2e]                            # jrs test --suite e2e
 test-dir = "src/e2e/java"
-jvm-args = ["-Dplaywright.headless=true"]</pre>
+jvm-args = ["-Dplaywright.headless=true"]
+
+[test.suites.e2e.dependencies]               # libraries of the suite's own
+"com.microsoft.playwright:playwright" = "1.49.0"
+fixtures = { path = "../fixtures" }          # another member of a workspace</pre>
 <p>
   A <code>[test.suites.&lt;name&gt;]</code> table declares a second set of tests with sources of
   their own: <code>test-dir</code> (required), <code>test-resource-dir</code>, <code>jvm-args</code>,
   <code>env</code>, <code>forks</code> and <code>retries</code>. <code>jrs test --suite &lt;name&gt;</code>
-  compiles it against the main classes, the default test classes and the test classpath into
+  compiles it against the main classes, the default test classes, the test classpath and its own
+  dependencies into
   <code>target/suites/&lt;name&gt;</code> and runs it with its own JVM settings; plain
   <code>jrs test</code> never runs it. <code>jrs migrate</code> makes one from a Gradle
   <code>Test</code> task over a source set of its own.
+</p>
+<p>
+  <code>[test.suites.&lt;name&gt;.dependencies]</code> takes the entries <code>[dependencies]</code>
+  does (a coordinate, <code>exclusions</code>, a version <code>[managed]</code> gives, a local jar,
+  and in a workspace another member by <code>path</code>), but not <code>compile-only</code> or
+  <code>runtime-only</code>: a suite compiles and runs against one classpath. What it names is on
+  that suite's classpath alone, not on the default tests', not on another suite's and not in
+  anything packaged, so a default test that uses a suite's library does not compile. The libraries
+  join the one resolution and <code>jrs.lock</code>; what the main sources and the default tests
+  resolve is settled first and a suite never changes it, so a suite that asks for another version
+  of such a library gets theirs, with a warning that names the suite. Between suites, the nearest
+  request wins and the suite declared first breaks a tie.
+</p>
+<p>
+  In a <a href="#workspaces">workspace</a>, a member a suite names is built before the member that
+  has the suite, as a <code>[dev-dependencies]</code> member is, and its classes, with what it
+  depends on, are on that suite's classpath alone. <code>jrs tree</code> marks what only a suite
+  brings in <code>(suite e2e)</code>, and <code>jrs metadata</code> lists each suite under
+  <code>suites</code>.
 </p>
 <p>Everything about running tests is in the <a href="#testing">Testing</a> guide.</p>
 </section>
@@ -1532,7 +1563,8 @@ jrs task build-info --watch</pre>
 <p>
   Prints the resolved dependency graph. Versions changed by conflict mediation are highlighted, so
   a nearest-wins decision is visible at a glance, and versions that <code>[managed]</code> decided
-  are marked <code>(managed)</code>.
+  are marked <code>(managed)</code>. What only a <a href="#test-config">test suite</a>'s own
+  dependencies bring in is marked <code>(suite e2e)</code>.
 </p>
 <table>
   <thead><tr><th>Flag</th><th>Effect</th></tr></thead>
@@ -1552,7 +1584,7 @@ jrs tree --task format</pre>
 
 <section id="cmd-classpath">
 <h2><code>jrs classpath</code></h2>
-<pre data-lang="plain">jrs classpath [--test | --runtime]</pre>
+<pre data-lang="plain">jrs classpath [--test | --runtime | --suite NAME]</pre>
 <p>Prints a resolved classpath on stdout, with the platform's path separator:</p>
 <table>
   <thead><tr><th>Flag</th><th>Classpath</th></tr></thead>
@@ -1560,6 +1592,7 @@ jrs tree --task format</pre>
     <tr><td><em>none</em></td><td><code>target/classes</code>, then the jars the main sources compile against.</td></tr>
     <tr><td><code>--runtime</code></td><td>What <code>jrs run</code> uses: without compile-only dependencies, with runtime-only ones.</td></tr>
     <tr><td><code>--test</code></td><td>Test classes, main classes, and every jar.</td></tr>
+    <tr><td><code>--suite &lt;NAME&gt;</code></td><td>A <a href="#test-config">test suite</a>'s: its own classes, the test and main classes, then the jars of the default tests and of the suite's own dependencies.</td></tr>
   </tbody>
 </table>
 <pre>java -cp "$(jrs classpath --runtime)" com.example.Main
@@ -1713,7 +1746,8 @@ org.apache.logging.log4j:log4j-core:2.14.1  GHSA-jfh8-c2jp-5v3q (CVE-2021-44228)
 <p>
   Prints the project model as JSON on stdout, the way <code>cargo metadata</code> does: what an
   editor plugin or language server needs without reading <code>jrs.toml</code> itself. It resolves
-  the dependencies but never compiles. <code>--no-deps</code> skips resolution; the classpaths are
+  the dependencies but never compiles, and lists each <a href="#test-config">test suite</a>, with its
+  own classpath, under <code>suites</code>. <code>--no-deps</code> skips resolution; the classpaths are
   then <code>null</code> and nothing is downloaded or written.
 </p>
 <pre data-lang="plain" data-file="jrs metadata (abridged)">{
@@ -1727,6 +1761,8 @@ org.apache.logging.log4j:log4j-core:2.14.1  GHSA-jfh8-c2jp-5v3q (CVE-2021-44228)
   "main": { "sources": [ { "language": "java", "dir": "/work/my-app/src/main/java" } ],
             "generated-sources": [], "resources": [...], "output": "/work/my-app/target/classes" },
   "test": { ... },
+  "suites": [ { "name": "e2e", "sources": [...], "output": "/work/my-app/target/suites/e2e/classes",
+                "classpath": [ ... ] } ],
   "target-dir": "/work/my-app/target",
   "jar": "/work/my-app/target/my-app-1.0.0.jar",
   "classpaths": {
@@ -1739,7 +1775,9 @@ org.apache.logging.log4j:log4j-core:2.14.1  GHSA-jfh8-c2jp-5v3q (CVE-2021-44228)
 }</pre>
 <p>
   Every path is absolute. The classpaths are in the build's order and hold jars only; the class
-  directories are <code>main.output</code> and <code>test.output</code>. A local jar's
+  directories are <code>main.output</code> and <code>test.output</code>, and a suite's
+  <code>output</code>. <code>suites</code> is there only when the manifest declares test suites, and
+  a suite's <code>classpath</code> is the test one with the suite's own libraries. A local jar's
   <code>coordinate</code> is <code>null</code>. The top-level <code>version</code> goes up only when
   a key changes meaning or disappears; new keys may appear within a version. The full schema is in
   <a href="https://github.com/pwittchen/jrs/blob/master/SPEC.md#54-the-project-model-jrs-metadata-and-jrs-fetch">SPEC §5.4</a>.
@@ -2871,7 +2909,7 @@ api = { path = "../api" }
 <p>
   A <code>path</code> to the member's directory, keyed by its <code>project.name</code>, in
   <code>[dependencies]</code> (with <code>compile-only</code> or <code>runtime-only</code> if
-  needed) or <code>[dev-dependencies]</code>. Its classes go where its jar would, and its own
+  needed), <code>[dev-dependencies]</code> or a test suite's own dependencies. Its classes go where its jar would, and its own
   dependencies come with it, as a jar's transitive ones do. Members that depend on each other in a
   cycle are an error that names the cycle. A change to a member recompiles the members that depend
   on it only when it changes what they can see — a method's body leaves them fresh — and then
@@ -2961,7 +2999,7 @@ jrs install --sources --javadoc</pre>
     <tr><td><code>compile-only = true</code></td><td>scope <code>provided</code></td></tr>
     <tr><td><code>runtime-only = true</code></td><td>scope <code>runtime</code></td></tr>
     <tr><td><code>classifier</code>, <code>exclusions</code></td><td><code>&lt;classifier&gt;</code>, <code>&lt;exclusions&gt;</code></td></tr>
-    <tr><td><code>[dev-dependencies]</code></td><td>left out</td></tr>
+    <tr><td><code>[dev-dependencies]</code>, a test suite's <code>[test.suites.&lt;name&gt;.dependencies]</code></td><td>left out</td></tr>
     <tr><td>a local jar (<code>path = ...</code>)</td><td>refused, with exit code <code>2</code></td></tr>
   </tbody>
 </table>
@@ -3362,7 +3400,7 @@ jobs:
 <h2>Editors and tooling</h2>
 <p>jrs generates no IDE project files. Instead it answers questions a tool can ask:</p>
 <ul>
-  <li><strong><code>jrs metadata</code></strong> prints the whole project model as JSON: source and resource roots per language, output directories, the three classpaths with each jar's coordinate, the JDK and release, the main class and the tasks. See <a href="#cmd-metadata">jrs metadata</a>.</li>
+  <li><strong><code>jrs metadata</code></strong> prints the whole project model as JSON: source and resource roots per language, output directories, the three classpaths with each jar's coordinate, each test suite's sources and classpath, the JDK and release, the main class and the tasks. See <a href="#cmd-metadata">jrs metadata</a>.</li>
   <li><strong><code>jrs fetch --sources</code></strong> downloads each dependency's <code>-sources.jar</code>, which <code>jrs metadata</code> then lists, for go-to-definition into libraries.</li>
   <li><strong><code>jrs classpath</code></strong> prints a classpath for a tool that only needs that.</li>
   <li><strong><code>jrs completions</code></strong> gives your shell completion for commands and flags.</li>
@@ -3527,7 +3565,7 @@ jrs migrate                # write jrs.toml; the original build file is untouche
     <tr><td class="wrap"><code>maxParallelForks</code>, surefire's <code>&lt;forkCount&gt;</code></td><td class="wrap"><code>test.forks</code>, when a number, <code>1</code> included; without one, a review line on jrs's own default</td></tr>
     <tr><td class="wrap"><code>jar { manifest { attributes(…) } }</code>, <code>&lt;manifestEntries&gt;</code></td><td class="wrap"><code>[package.manifest]</code></td></tr>
     <tr><td class="wrap"><code>processResources { filesMatching(…) { expand(…) } }</code></td><td class="wrap"><code>[resources]</code></td></tr>
-    <tr><td class="wrap">A <code>Test</code> task over another source set (<code>testClassesDirs = sourceSets.e2e.output.classesDirs</code>)</td><td class="wrap"><code>[test.suites.&lt;name&gt;]</code></td></tr>
+    <tr><td class="wrap">A <code>Test</code> task over another source set (<code>testClassesDirs = sourceSets.e2e.output.classesDirs</code>), and that source set's own <code>e2eImplementation</code>, <code>e2eRuntimeOnly</code> and the like</td><td class="wrap"><code>[test.suites.&lt;name&gt;]</code> and its <code>[test.suites.&lt;name&gt;.dependencies]</code></td></tr>
     <tr><td class="wrap"><code>build</code> / <code>bootJar</code> / <code>bootRun</code> <code>dependsOn</code></td><td class="wrap"><code>hooks.pre-compile</code>, <code>hooks.pre-run</code></td></tr>
     <tr><td class="wrap"><code>jacoco { toolVersion }</code></td><td class="wrap"><code>test.jacoco-version</code></td></tr>
     <tr><td class="wrap"><code>options.compilerArgs</code> on <code>JavaCompile</code>, <code>jvmArgs</code> on <code>bootRun</code> / <code>JavaExec</code></td><td class="wrap"><code>java.javac-args</code>, <code>run.jvm-args</code>, when literals; a <code>$name</code> in a JVM argument takes the variable's value, and one jrs cannot read leaves the argument out, reported</td></tr>

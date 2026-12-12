@@ -157,9 +157,14 @@ impl<'a> Driver<'a> {
                 tool,
                 task,
             } => self.tree(*depth, why.as_deref(), tool.as_deref(), task.as_deref()),
-            Command::Classpath { test, runtime } => {
+            Command::Classpath {
+                test,
+                runtime,
+                suite,
+            } => {
                 let i = self.one("classpath")?;
-                self.session(i)?.classpath_command(*test, *runtime)
+                self.session(i)?
+                    .classpath_command(*test, *runtime, suite.as_deref())
             }
             Command::Metadata { no_deps } => self.metadata(*no_deps),
             Command::Update => self.aggregate()?.update_command(),

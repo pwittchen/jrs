@@ -168,6 +168,7 @@ fn graph_agent(key: &str, ga: &Ga, resolution: &Resolution, runtime: bool) -> Re
     if runtime && !matches!(package.classpath, Classpath::Compile | Classpath::Runtime) {
         let why = match package.classpath {
             Classpath::Test => "is only on the test classpath",
+            Classpath::Suite => "is only on a test suite's classpath",
             _ => "is only reached through `compile-only`, so not at run time",
         };
         return Err(JrsError::manifest(format!(
@@ -335,6 +336,7 @@ mod tests {
                 .map(|(gav, classpath, jar)| ResolvedPackage {
                     coord: Coord::parse(gav).unwrap(),
                     classpath: *classpath,
+                    suites: Vec::new(),
                     packaging: if jar.is_some() { "jar" } else { "pom" }.into(),
                     depth: 1,
                     direct: true,

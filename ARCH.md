@@ -503,7 +503,9 @@ lockfile. A jar that no longer matches its pin fails until `jrs update`.
 fetches go out together on a `rayon` pool sized to `--jobs`:
 
 ```
- level 1:  declared deps, in manifest order (dev-dependencies on the Test classpath)
+ level 1:  declared deps, in manifest order (dev-dependencies on the Test classpath);
+            when this walk drains, the test suites' own deps seed it again, on
+            the Suite classpath, as a second layer over the same selected set
     │
     ▼
  ┌─────────────────────────────────────────────────────────────────────────┐
@@ -562,7 +564,13 @@ union (`Classpath::join`): `compile` (main compile, runtime, tests),
 runtime and tests) and `test`. Reached as both `provided` and `runtime`, a
 package is `compile`. The main sources' compilers get `compile` and `provided`;
 `jrs run`, packaging and `jdeps` get `compile` and `runtime`; the test
-classpath gets everything.
+classpath gets everything but `suite`, which only a `[test.suites.<name>]`
+dependency reaches: it is the narrowest, joins to whatever else reaches the
+package, and is on the classpath of the suites in `ResolvedPackage::suites`
+alone (`Resolution::suite_classpath`). The suites' roots are walked after the
+rest has settled, so a suite adds packages and never changes a version the
+main sources or the default tests resolved; `Resolution::suite_roots` and
+`jrs.lock`'s `suite-roots` keep each suite's own entries.
 
 A compiler's graph goes through the same function via `resolve_tool`, and a
 task's own dependencies via `resolve_tool_dependencies`, but each as a
@@ -1211,7 +1219,12 @@ any member's paths keep. `Workspace::project` walks the resolved graph's edges f
 roots (depth 1) and its upstream members' (depth 2, by `workspace::carried`),
 joining each package's classpath as resolution does and applying the member's
 own exclusions, so the share is what resolving the member alone against the
-workspace's versions would give.
+workspace's versions would give. A member a test suite's dependencies name is
+an edge of the build order like a `[dev-dependencies]` one, on the `Suite`
+classpath (`Member::modules`, with the per-suite split in
+`Member::suite_modules`): `Workspace::reach` says which suites each upstream
+member is on, `Upstream::sees_suite` tells a suite's session what to put on
+its classpath, and `carried` never hands a suite's members to a dependent.
 
 ## 12. The output layer
 

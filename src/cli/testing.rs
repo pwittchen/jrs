@@ -56,6 +56,28 @@ impl Session<'_> {
         }
     }
 
+    /// The suite `[test.suites.<name>]` declares, or a usage error naming the
+    /// ones that are declared.
+    pub(super) fn suite(&self, name: &str) -> Result<&manifest::TestSuite> {
+        self.manifest.test.suite(name).ok_or_else(|| {
+            let known: Vec<String> = self
+                .manifest
+                .test
+                .suites
+                .iter()
+                .map(|s| format!("`{}`", s.name))
+                .collect();
+            JrsError::usage(if known.is_empty() {
+                format!("there is no test suite `{name}`: jrs.toml declares no [test.suites]")
+            } else {
+                format!(
+                    "there is no test suite `{name}` in jrs.toml (declared: {})",
+                    known.join(", ")
+                )
+            })
+        })
+    }
+
     /// Build, compile the tests, run them, then — only if they passed — the
     /// `post-test` hook. `None` when there are no tests to run.
     #[allow(
@@ -64,26 +86,11 @@ impl Session<'_> {
                   library call; the extra lines are their --timings rows"
     )]
     pub(super) fn test(&self, args: &TestArgs) -> Result<Option<junit::TestOutcome>> {
-        let suite = match &args.suite {
-            None => None,
-            Some(name) => Some(self.manifest.test.suite(name).ok_or_else(|| {
-                let known: Vec<String> = self
-                    .manifest
-                    .test
-                    .suites
-                    .iter()
-                    .map(|s| format!("`{}`", s.name))
-                    .collect();
-                JrsError::usage(if known.is_empty() {
-                    format!("there is no test suite `{name}`: jrs.toml declares no [test.suites]")
-                } else {
-                    format!(
-                        "there is no test suite `{name}` in jrs.toml (declared: {})",
-                        known.join(", ")
-                    )
-                })
-            })?),
-        };
+        let suite = args
+            .suite
+            .as_deref()
+            .map(|name| self.suite(name))
+            .transpose()?;
         let project = self.project();
         let reports_dir = match suite {
             None => project.target_dir().join("test-reports"),
@@ -115,9 +122,10 @@ impl Session<'_> {
         }
 
         // Tests compile against the main classes plus the test classpath, and
-        // Kotlin tests may use the main module's `internal` declarations.
+        // Kotlin tests may use the main module's `internal` declarations. What
+        // only a suite's own dependencies bring is not on it.
         let mut classpath = vec![project.classes_dir()];
-        classpath.extend(self.upstream_dirs(|_| true));
+        classpath.extend(self.upstream_dirs(Classpath::tests));
         classpath.extend(built.resolution.classpath(Classpath::Test));
         if !sources.is_empty() {
             self.compile_tests(&project, &toolchain, &sources, &classpath)?;
@@ -132,10 +140,14 @@ impl Session<'_> {
         self.sync_generated(&generated.resources, &project.test_classes_dir(), "test")?;
         self.timings.since("resources test", syncing);
 
-        // What runs: the default tests, or a suite compiled on top of them.
+        // What runs: the default tests, or a suite compiled on top of them,
+        // against what they have and its own dependencies besides.
         let (sources, classpath, scan_dir) = match suite {
             None => (sources, classpath, project.test_classes_dir()),
             Some(suite) => {
+                let mut classpath = vec![project.classes_dir()];
+                classpath.extend(self.suite_upstream_dirs(&suite.name));
+                classpath.extend(built.resolution.suite_classpath(&suite.name));
                 let (sources, classpath) =
                     self.compile_suite(&project, &toolchain, suite, classpath)?;
                 if sources.is_empty() {
@@ -411,7 +423,7 @@ impl Session<'_> {
             &project.classes_dir(),
             &project.work_dir().join("main.api"),
         )?;
-        if let Some(upstream) = self.upstream_api(|_| true)? {
+        if let Some(upstream) = self.upstream_api(Classpath::tests)? {
             api.push('\n');
             api.push_str(&upstream);
         }
@@ -420,7 +432,7 @@ impl Session<'_> {
         let checking = Instant::now();
         // And when it changes, only the tests that use what changed compile.
         unit.tracked = vec![project.classes_dir()];
-        unit.tracked.extend(self.upstream_dirs(|_| true));
+        unit.tracked.extend(self.upstream_dirs(Classpath::tests));
         if self.cache_use == CacheUse::Verify {
             compile::forget(&unit);
         }
@@ -450,21 +462,22 @@ impl Session<'_> {
     }
 
     /// Compile a `[test.suites]` suite into `target/suites/<name>/classes`
-    /// against the main classes, the default test classes and the test
-    /// classpath, and copy its resources beside it. Returns its sources and
-    /// the classpath it runs with, less its own classes.
+    /// against the default test classes and `suite_classpath` — the main
+    /// classes, the test classpath and the suite's own dependencies — and copy
+    /// its resources beside it. Returns its sources and the classpath it runs
+    /// with, less its own classes.
     fn compile_suite(
         &self,
         project: &Project<'_>,
         toolchain: &Toolchain,
         suite: &manifest::TestSuite,
-        test_classpath: Vec<PathBuf>,
+        suite_classpath: Vec<PathBuf>,
     ) -> Result<(Sources, Vec<PathBuf>)> {
         let sources = project.sources_under(&self.manifest.root.join(&suite.test_dir))?;
         let dir = project.suite_dir(&suite.name);
         let classes = dir.join("classes");
         let mut classpath = vec![project.test_classes_dir()];
-        classpath.extend(test_classpath);
+        classpath.extend(suite_classpath);
         if sources.is_empty() {
             return Ok((sources, classpath));
         }
@@ -482,7 +495,7 @@ impl Session<'_> {
             "{}\n{}\n{}",
             compile::api_digest(&project.classes_dir())?,
             compile::api_digest(&project.test_classes_dir())?,
-            self.upstream_api(|_| true)?.unwrap_or_default()
+            self.suite_upstream_api(&suite.name)?.unwrap_or_default()
         ));
         self.timings
             .since(format!("compile {label}: api digest"), digesting);

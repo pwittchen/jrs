@@ -16,10 +16,10 @@ use std::path::{Component, Path, PathBuf};
 use crate::error::{IoResultExt, JrsError, Result};
 use crate::manifest::{
     self, Dependency, Hook, JavaAgent, MANIFEST_FILE, Manifest, ModuleDependency, TaskRef,
-    check_project_group,
+    TestSuite, check_project_group,
 };
 use crate::resolve::coord::Ga;
-use crate::resolve::{Classpath, LocalJar, Resolution, ResolvedPackage};
+use crate::resolve::{Classpath, LocalJar, Resolution, ResolvedPackage, SuiteRoots, join_scope};
 
 /// The tables a member inherits from the root, merged key by key.
 const SHARED: &[&str] = &["java", "repositories", "managed"];
@@ -58,8 +58,13 @@ pub struct Member {
     pub dir: String,
     pub manifest: Manifest,
     /// The members its `path` dependencies name, each with the classpath it
-    /// declares them on, in declaration order.
+    /// declares them on, in declaration order. A member that only a test
+    /// suite names is here too, on [`Classpath::Suite`]: it orders the build
+    /// as a `[dev-dependencies]` member does.
     pub modules: Vec<(usize, Classpath)>,
+    /// For each test suite whose dependencies name members, those members, in
+    /// declaration order.
+    pub suite_modules: Vec<(String, Vec<usize>)>,
 }
 
 /// An upstream member as a dependent sees it: where its classes are, and the
@@ -74,9 +79,32 @@ pub struct Upstream {
     pub classes_dir: PathBuf,
     pub jar_path: PathBuf,
     pub classpath: Classpath,
+    /// The suites whose classpath its classes are on, when `classpath` is
+    /// [`Classpath::Suite`]; empty otherwise.
+    pub suites: Vec<String>,
     /// Whether the dependent names it itself, rather than through another
     /// member.
     pub direct: bool,
+}
+
+impl Upstream {
+    /// Whether its classes are on the classpath of the suite `suite`: the
+    /// default tests' is every suite's, and a suite's own is its alone.
+    #[must_use]
+    pub fn sees_suite(&self, suite: &str) -> bool {
+        self.classpath.tests() || self.suites.iter().any(|s| s == suite)
+    }
+}
+
+/// A member another one reaches, directly or through others.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reach {
+    pub member: usize,
+    /// Where its classes go on the dependent's classpaths.
+    pub classpath: Classpath,
+    /// The suites they go on the classpath of, when `classpath` is
+    /// [`Classpath::Suite`]; empty otherwise.
+    pub suites: Vec<String>,
 }
 
 /// A member without a `project.group` takes the workspace's: `[workspace]
@@ -218,6 +246,7 @@ impl Workspace {
                 dir: ".".to_string(),
                 manifest: Manifest::from_table(table, &path, &root)?,
                 modules: Vec::new(),
+                suite_modules: Vec::new(),
             });
         } else {
             for key in table.keys() {
@@ -279,6 +308,7 @@ impl Workspace {
                 dir,
                 manifest: Manifest::from_table(&member_table, &member_path, &member_root)?,
                 modules: Vec::new(),
+                suite_modules: Vec::new(),
             });
         }
         if members.is_empty() {
@@ -301,8 +331,9 @@ impl Workspace {
         }
         inherit_group(&mut members, section)?;
         let edges = module_edges(&members)?;
-        for (member, modules) in members.iter_mut().zip(edges) {
-            member.modules = modules;
+        for (member, edges) in members.iter_mut().zip(edges) {
+            member.modules = edges.modules;
+            member.suite_modules = edges.suites;
         }
         let order = build_order(&members)?;
         check_member_tasks(&members)?;
@@ -413,25 +444,67 @@ impl Workspace {
     /// declaration order.
     #[must_use]
     pub fn upstream(&self, member: usize) -> Vec<(usize, Classpath)> {
-        let mut reached: Vec<(usize, Classpath)> = Vec::new();
-        let mut queue: VecDeque<(usize, Classpath)> =
-            self.members[member].modules.iter().copied().collect();
-        while let Some((i, classpath)) = queue.pop_front() {
-            if i == member {
+        self.reach(member)
+            .into_iter()
+            .map(|r| (r.member, r.classpath))
+            .collect()
+    }
+
+    /// [`upstream`](Self::upstream), with the suites a member's classes are
+    /// on the classpath of when only suites name it.
+    #[must_use]
+    pub fn reach(&self, member: usize) -> Vec<Reach> {
+        let own = &self.members[member];
+        let mut reached: Vec<Reach> = Vec::new();
+        let mut queue: VecDeque<Reach> = own
+            .modules
+            .iter()
+            .map(|(i, classpath)| Reach {
+                member: *i,
+                classpath: *classpath,
+                suites: if *classpath == Classpath::Suite {
+                    own.suite_modules
+                        .iter()
+                        .filter(|(_, named)| named.contains(i))
+                        .map(|(suite, _)| suite.clone())
+                        .collect()
+                } else {
+                    Vec::new()
+                },
+            })
+            .collect();
+        while let Some(arrival) = queue.pop_front() {
+            if arrival.member == member {
                 continue;
             }
-            if let Some(seen) = reached.iter_mut().find(|(r, _)| *r == i) {
-                let joined = seen.1.join(classpath);
-                if joined == seen.1 {
+            if let Some(seen) = reached.iter_mut().find(|r| r.member == arrival.member) {
+                let mut classpath = seen.classpath;
+                let mut suites = seen.suites.clone();
+                join_scope(
+                    &mut classpath,
+                    &mut suites,
+                    arrival.classpath,
+                    &arrival.suites,
+                );
+                if classpath == seen.classpath && suites == seen.suites {
                     continue;
                 }
-                seen.1 = joined;
+                seen.classpath = classpath;
+                seen.suites = suites;
             } else {
-                reached.push((i, classpath));
+                reached.push(arrival.clone());
             }
-            for (up, edge) in &self.members[i].modules {
-                if let Some(c) = carried(classpath, *edge) {
-                    queue.push_back((*up, c));
+            for (up, edge) in &self.members[arrival.member].modules {
+                if let Some(classpath) = carried(arrival.classpath, *edge) {
+                    queue.push_back(Reach {
+                        member: *up,
+                        classpath,
+                        suites: if classpath == Classpath::Suite {
+                            arrival.suites.clone()
+                        } else {
+                            Vec::new()
+                        },
+                    });
                 }
             }
         }
@@ -441,10 +514,10 @@ impl Workspace {
     /// [`upstream`](Self::upstream), with what a dependent needs of each.
     #[must_use]
     pub fn upstream_of(&self, member: usize) -> Vec<Upstream> {
-        self.upstream(member)
+        self.reach(member)
             .into_iter()
-            .map(|(i, classpath)| {
-                let m = &self.members[i].manifest;
+            .map(|reach| {
+                let m = &self.members[reach.member].manifest;
                 let project = crate::project::Project::new(m);
                 Upstream {
                     name: m.name.clone(),
@@ -453,8 +526,12 @@ impl Workspace {
                     root: m.root.clone(),
                     classes_dir: project.classes_dir(),
                     jar_path: project.jar_path(),
-                    classpath,
-                    direct: self.members[member].modules.iter().any(|(m, _)| *m == i),
+                    classpath: reach.classpath,
+                    suites: reach.suites,
+                    direct: self.members[member]
+                        .modules
+                        .iter()
+                        .any(|(m, _)| *m == reach.member),
                 }
             })
             .collect()
@@ -505,7 +582,9 @@ impl Workspace {
     /// nearest-wins mediation picks one version of every artifact for every
     /// member (§5). Members come in declaration order, each one's
     /// dependencies in its own; a coordinate two members declare is taken
-    /// at the first one's version, with a warning when they differ.
+    /// at the first one's version, with a warning when they differ. The test
+    /// suites' own dependencies come after all of them, suites of one name
+    /// merged, since they are resolved after them too.
     ///
     /// # Errors
     ///
@@ -548,19 +627,13 @@ impl Workspace {
             {
                 let dependency = Self::workspace_dependency(member, dependency);
                 let key = dependency.key();
-                if let Some((first, version)) = declared_by.get(&key) {
-                    if !dependency.is_local() && *version != dependency.version {
-                        warnings.push(format!(
-                            "`{key}` is declared at {} by `{first}` and at {} by `{}`; \
-                             the workspace pins one version, and `{first}` came first",
-                            display_version(version),
-                            display_version(&dependency.version),
-                            m.name
-                        ));
-                    }
-                } else {
-                    declared_by.insert(key.clone(), (m.name.clone(), dependency.version.clone()));
-                }
+                declare(
+                    &mut declared_by,
+                    &mut warnings,
+                    &key,
+                    &dependency,
+                    &format!("`{}`", m.name),
+                );
                 let main = manifest.dependencies.iter().position(|d| d.key() == key);
                 let test = manifest
                     .dev_dependencies
@@ -652,6 +725,38 @@ impl Workspace {
                 manifest.tasks.push(task);
             }
         }
+        for member in &self.members {
+            for suite in &member.manifest.test.suites {
+                let at = manifest
+                    .test
+                    .suites
+                    .iter()
+                    .position(|s| s.name == suite.name)
+                    .unwrap_or_else(|| {
+                        manifest
+                            .test
+                            .suites
+                            .push(TestSuite::new(suite.name.clone(), PathBuf::new()));
+                        manifest.test.suites.len() - 1
+                    });
+                for dependency in &suite.dependencies {
+                    let dependency = Self::workspace_dependency(member, dependency.clone());
+                    let key = dependency.key();
+                    declare(
+                        &mut declared_by,
+                        &mut warnings,
+                        &key,
+                        &dependency,
+                        &format!("`{}`'s test suite `{}`", member.manifest.name, suite.name),
+                    );
+                    let into = &mut manifest.test.suites[at].dependencies;
+                    match into.iter().position(|d| d.key() == key) {
+                        Some(i) => merge(&mut into[i], &dependency),
+                        None => into.push(dependency),
+                    }
+                }
+            }
+        }
         if manifest.repositories.is_empty() {
             manifest.repositories = manifest::blank("x", "0", &self.root).repositories;
         }
@@ -683,36 +788,58 @@ impl Workspace {
     pub fn project(&self, member: usize, graph: &Resolution) -> Resolution {
         let by_ga: HashMap<Ga, &ResolvedPackage> =
             graph.packages.iter().map(|p| (p.ga(), p)).collect();
-        let mut reached: HashMap<Ga, (Classpath, usize, bool)> = HashMap::new();
+        let mut reached: HashMap<Ga, Reached> = HashMap::new();
         let mut local: Vec<LocalJar> = Vec::new();
         let own = &self.members[member];
 
-        let mut roots: Vec<(&Member, Dependency, Classpath, bool)> = Vec::new();
+        let mut roots: Vec<Root> = Vec::new();
         for d in own.manifest.effective_dependencies() {
             let classpath = classpath_of(&d);
-            roots.push((own, d, classpath, true));
+            roots.push(Root::new(own, d, classpath, true));
         }
         for d in &own.manifest.dev_dependencies {
-            roots.push((own, d.clone(), Classpath::Test, true));
+            roots.push(Root::new(own, d.clone(), Classpath::Test, true));
         }
-        for (up, via) in self.upstream(member) {
-            let upstream = &self.members[up];
+        for suite in &own.manifest.test.suites {
+            for d in &suite.dependencies {
+                roots.push(Root {
+                    suites: vec![suite.name.clone()],
+                    ..Root::new(own, d.clone(), Classpath::Suite, true)
+                });
+            }
+        }
+        for reach in self.reach(member) {
+            let upstream = &self.members[reach.member];
             for d in upstream.manifest.effective_dependencies() {
-                if let Some(classpath) = carried(via, classpath_of(&d)) {
-                    roots.push((upstream, d, classpath, false));
+                if let Some(classpath) = carried(reach.classpath, classpath_of(&d)) {
+                    roots.push(Root {
+                        suites: if classpath == Classpath::Suite {
+                            reach.suites.clone()
+                        } else {
+                            Vec::new()
+                        },
+                        ..Root::new(upstream, d, classpath, false)
+                    });
                 }
             }
         }
 
-        for (owner, dependency, classpath, direct) in &roots {
+        for root in &roots {
+            let dependency = &root.dependency;
             if dependency.is_local() {
-                let name = Self::workspace_dependency(owner, dependency.clone()).artifact;
+                let name = Self::workspace_dependency(root.owner, dependency.clone()).artifact;
                 if let Some(jar) = graph.local.iter().find(|l| l.name == name) {
                     match local.iter_mut().find(|l| l.name == dependency.artifact) {
-                        Some(seen) => seen.classpath = seen.classpath.join(*classpath),
+                        Some(seen) => join_scope(
+                            &mut seen.classpath,
+                            &mut seen.suites,
+                            root.classpath,
+                            &root.suites,
+                        ),
                         None => local.push(LocalJar {
                             name: dependency.artifact.clone(),
-                            classpath: *classpath,
+                            classpath: root.classpath,
+                            suites: root.suites.clone(),
                             ..jar.clone()
                         }),
                     }
@@ -728,7 +855,7 @@ impl Workspace {
                 .collect();
             let mut seen: HashSet<Ga> = HashSet::new();
             let mut queue: VecDeque<(Ga, usize)> = VecDeque::new();
-            queue.push_back((start.clone(), if *direct { 1 } else { 2 }));
+            queue.push_back((start.clone(), if root.direct { 1 } else { 2 }));
             while let Some((ga, depth)) = queue.pop_front() {
                 if !seen.insert(ga.clone()) {
                     continue;
@@ -736,12 +863,29 @@ impl Workspace {
                 let Some(package) = by_ga.get(&ga) else {
                     continue;
                 };
-                let entry = reached
-                    .entry(ga.clone())
-                    .or_insert((*classpath, depth, false));
-                entry.0 = entry.0.join(*classpath);
-                entry.1 = entry.1.min(depth);
-                entry.2 |= *direct && ga == start;
+                let entry = reached.entry(ga.clone()).or_insert_with(|| Reached {
+                    classpath: root.classpath,
+                    suites: root.suites.clone(),
+                    depth,
+                    direct: false,
+                    named_by_suite: false,
+                });
+                join_scope(
+                    &mut entry.classpath,
+                    &mut entry.suites,
+                    root.classpath,
+                    &root.suites,
+                );
+                entry.depth = entry.depth.min(depth);
+                if root.direct && ga == start {
+                    // A suite naming what the default graph also reaches does
+                    // not make it a direct dependency there.
+                    if root.classpath == Classpath::Suite {
+                        entry.named_by_suite = true;
+                    } else {
+                        entry.direct = true;
+                    }
+                }
                 for child in &package.dependencies {
                     if !exclusions.iter().any(|e| child.excluded_by(e)) {
                         queue.push_back((child.clone(), depth + 1));
@@ -754,11 +898,12 @@ impl Workspace {
             .packages
             .iter()
             .filter_map(|p| {
-                let (classpath, depth, direct) = *reached.get(&p.ga())?;
+                let r = reached.get(&p.ga())?;
                 Some(ResolvedPackage {
-                    classpath,
-                    depth,
-                    direct,
+                    classpath: r.classpath,
+                    suites: r.suites.clone(),
+                    depth: r.depth,
+                    direct: r.direct || (r.named_by_suite && r.classpath == Classpath::Suite),
                     dependencies: p
                         .dependencies
                         .iter()
@@ -771,39 +916,76 @@ impl Workspace {
             .collect();
         let ga =
             |d: &Dependency| Ga::new(&d.group, &d.artifact).with_classifier(d.classifier.clone());
-        let mut main_roots: Vec<Ga> = Vec::new();
-        for d in own
-            .manifest
-            .effective_dependencies()
-            .iter()
-            .filter(|d| !d.is_local())
-        {
-            let ga = ga(d);
-            if reached.contains_key(&ga) && !main_roots.contains(&ga) {
-                main_roots.push(ga);
+        let reached_roots = |dependencies: &[Dependency]| -> Vec<Ga> {
+            let mut found: Vec<Ga> = Vec::new();
+            for d in dependencies.iter().filter(|d| !d.is_local()) {
+                let ga = ga(d);
+                if reached.contains_key(&ga) && !found.contains(&ga) {
+                    found.push(ga);
+                }
             }
-        }
-        let mut test_roots: Vec<Ga> = Vec::new();
-        for d in own
+            found
+        };
+        let main_roots = reached_roots(&own.manifest.effective_dependencies());
+        let test_roots = reached_roots(&own.manifest.dev_dependencies);
+        let suite_roots: Vec<SuiteRoots> = own
             .manifest
-            .dev_dependencies
+            .test
+            .suites
             .iter()
-            .filter(|d| !d.is_local())
-        {
-            let ga = ga(d);
-            if reached.contains_key(&ga) && !test_roots.contains(&ga) {
-                test_roots.push(ga);
-            }
-        }
+            .map(|suite| SuiteRoots {
+                suite: suite.name.clone(),
+                roots: reached_roots(&suite.dependencies),
+            })
+            .filter(|s| !s.roots.is_empty())
+            .collect();
         Resolution {
             packages,
             roots: main_roots,
             test_roots,
+            suite_roots,
             warnings: Vec::new(),
             downloaded: 0,
             local,
         }
     }
+}
+
+/// A dependency a member's share starts a walk of the graph from.
+struct Root<'a> {
+    /// The member that declares it, which names a local jar's file.
+    owner: &'a Member,
+    dependency: Dependency,
+    classpath: Classpath,
+    /// The suites it is on the classpath of, when `classpath` is
+    /// [`Classpath::Suite`].
+    suites: Vec<String>,
+    /// Whether the member itself declares it, rather than a member it
+    /// depends on.
+    direct: bool,
+}
+
+impl<'a> Root<'a> {
+    fn new(owner: &'a Member, dependency: Dependency, classpath: Classpath, direct: bool) -> Self {
+        Root {
+            owner,
+            dependency,
+            classpath,
+            suites: Vec::new(),
+            direct,
+        }
+    }
+}
+
+/// What a member's share has found out about one package so far.
+struct Reached {
+    classpath: Classpath,
+    suites: Vec<String>,
+    depth: usize,
+    /// Named by the member's own `[dependencies]` or `[dev-dependencies]`.
+    direct: bool,
+    /// Named by one of the member's suites' own dependencies.
+    named_by_suite: bool,
 }
 
 /// The name a task with dependencies of its own has in the aggregate, so
@@ -835,6 +1017,36 @@ fn merge(into: &mut Dependency, other: &Dependency) {
     into.runtime_only &= other.runtime_only;
 }
 
+/// Record that `who` (a name, backticked) declares `dependency` as `key`. The
+/// workspace pins one version of a coordinate, the first declaration's, so a
+/// later one at another version is a warning.
+fn declare(
+    declared_by: &mut HashMap<String, (String, String)>,
+    warnings: &mut Vec<String>,
+    key: &str,
+    dependency: &Dependency,
+    who: &str,
+) {
+    match declared_by.get(key) {
+        Some((first, version)) => {
+            if !dependency.is_local() && *version != dependency.version {
+                warnings.push(format!(
+                    "`{key}` is declared at {} by {first} and at {} by {who}; \
+                     the workspace pins one version, and {first} came first",
+                    display_version(version),
+                    display_version(&dependency.version),
+                ));
+            }
+        }
+        None => {
+            declared_by.insert(
+                key.to_string(),
+                (who.to_string(), dependency.version.clone()),
+            );
+        }
+    }
+}
+
 /// The classpath a declared dependency goes on.
 fn classpath_of(d: &Dependency) -> Classpath {
     if d.compile_only {
@@ -849,12 +1061,15 @@ fn classpath_of(d: &Dependency) -> Classpath {
 /// How a module dependency's own declaration reaches a dependent that sees
 /// the module on `via`: as a jar's transitive dependencies do, a
 /// `compile-only` or test dependency not at all, and a `runtime-only` one at
-/// runtime (§4.2). `None` when it does not reach it.
+/// runtime (§4.2). A suite's classpath is one, so what it sees compiled it
+/// sees run, and a module another member's suite names reaches no one.
+/// `None` when it does not reach it.
 #[must_use]
 pub fn carried(via: Classpath, declared: Classpath) -> Option<Classpath> {
     match (via, declared) {
-        (_, Classpath::Provided | Classpath::Test) => None,
+        (_, Classpath::Provided | Classpath::Test | Classpath::Suite) => None,
         (Classpath::Test, _) => Some(Classpath::Test),
+        (Classpath::Suite, _) => Some(Classpath::Suite),
         (via, Classpath::Compile) => Some(via),
         (Classpath::Compile | Classpath::Runtime, Classpath::Runtime) => Some(Classpath::Runtime),
         (Classpath::Provided, Classpath::Runtime) => Some(Classpath::Provided),
@@ -874,61 +1089,102 @@ fn module_classpath(m: &ModuleDependency) -> Classpath {
     }
 }
 
+/// One member's dependencies on others, as indexes into the workspace.
+struct Edges {
+    /// Every one, each with the classpath it is declared on; a member that
+    /// only a suite names is on [`Classpath::Suite`], once however many
+    /// suites name it.
+    modules: Vec<(usize, Classpath)>,
+    /// The members each suite names.
+    suites: Vec<(String, Vec<usize>)>,
+}
+
 /// Each member's module dependencies as edges to other members.
-fn module_edges(members: &[Member]) -> Result<Vec<Vec<(usize, Classpath)>>> {
+fn module_edges(members: &[Member]) -> Result<Vec<Edges>> {
     let mut all = Vec::new();
     for (index, member) in members.iter().enumerate() {
-        let mut edges = Vec::new();
+        let mut edges = Edges {
+            modules: Vec::new(),
+            suites: Vec::new(),
+        };
         for module in &member.manifest.modules {
-            let joined = if member.dir == "." {
-                module.path.clone()
-            } else {
-                format!("{}/{}", member.dir, module.path)
-            };
             let section = if module.dev {
                 "dev-dependencies"
             } else {
                 "dependencies"
             };
-            let target = normalize(&joined)
-                .ok()
-                .and_then(|dir| members.iter().position(|m| m.dir == dir))
-                .ok_or_else(|| {
-                    JrsError::manifest(format!(
-                        "{}: `{section}.{}` points at `{}`, which is not a member of the \
-                         workspace\n\nits members are {}",
-                        member.manifest.path.display(),
-                        module.name,
-                        module.path,
-                        members
-                            .iter()
-                            .map(|m| format!("`{}` ({})", m.manifest.name, m.dir))
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    ))
-                })?;
-            let found = &members[target].manifest.name;
-            if *found != module.name {
-                return Err(JrsError::manifest(format!(
-                    "{}: `{section}.{}` points at `{}`, which is the member `{found}`; the key \
-                     of a member's dependency is its `project.name`",
-                    member.manifest.path.display(),
-                    module.name,
-                    module.path
-                )));
+            let target = module_target(members, index, module, section)?;
+            edges.modules.push((target, module_classpath(module)));
+        }
+        for suite in &member.manifest.test.suites {
+            let section = suite.dependencies_section();
+            let mut named = Vec::new();
+            for module in &suite.modules {
+                let target = module_target(members, index, module, &section)?;
+                if !named.contains(&target) {
+                    named.push(target);
+                }
+                if !edges.modules.contains(&(target, Classpath::Suite)) {
+                    edges.modules.push((target, Classpath::Suite));
+                }
             }
-            if target == index {
-                return Err(JrsError::manifest(format!(
-                    "{}: `{section}.{}` is the member itself",
-                    member.manifest.path.display(),
-                    module.name
-                )));
+            if !named.is_empty() {
+                edges.suites.push((suite.name.clone(), named));
             }
-            edges.push((target, module_classpath(module)));
         }
         all.push(edges);
     }
     Ok(all)
+}
+
+/// The member `module`, which member `index` declares in `section`, names.
+fn module_target(
+    members: &[Member],
+    index: usize,
+    module: &ModuleDependency,
+    section: &str,
+) -> Result<usize> {
+    let member = &members[index];
+    let joined = if member.dir == "." {
+        module.path.clone()
+    } else {
+        format!("{}/{}", member.dir, module.path)
+    };
+    let target = normalize(&joined)
+        .ok()
+        .and_then(|dir| members.iter().position(|m| m.dir == dir))
+        .ok_or_else(|| {
+            JrsError::manifest(format!(
+                "{}: `{section}.{}` points at `{}`, which is not a member of the \
+                 workspace\n\nits members are {}",
+                member.manifest.path.display(),
+                module.name,
+                module.path,
+                members
+                    .iter()
+                    .map(|m| format!("`{}` ({})", m.manifest.name, m.dir))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ))
+        })?;
+    let found = &members[target].manifest.name;
+    if *found != module.name {
+        return Err(JrsError::manifest(format!(
+            "{}: `{section}.{}` points at `{}`, which is the member `{found}`; the key \
+             of a member's dependency is its `project.name`",
+            member.manifest.path.display(),
+            module.name,
+            module.path
+        )));
+    }
+    if target == index {
+        return Err(JrsError::manifest(format!(
+            "{}: `{section}.{}` is the member itself",
+            member.manifest.path.display(),
+            module.name
+        )));
+    }
+    Ok(target)
 }
 
 /// Every `"<member>:<task>"` names a member and one of its tasks, and no
@@ -1168,11 +1424,13 @@ pub fn describe(workspace: &Workspace) -> String {
         let member = &workspace.members[*i];
         let _ = write!(s, "{} ({})", member.manifest.name, member.dir);
         if !member.modules.is_empty() {
-            let names: Vec<&str> = member
-                .modules
-                .iter()
-                .map(|(up, _)| workspace.members[*up].manifest.name.as_str())
-                .collect();
+            let mut names: Vec<&str> = Vec::new();
+            for (up, _) in &member.modules {
+                let name = workspace.members[*up].manifest.name.as_str();
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
             let _ = write!(s, " → {}", names.join(", "));
         }
         s.push('\n');
@@ -1372,7 +1630,7 @@ mod tests {
 
     #[test]
     fn carried_follows_the_transitive_rules() {
-        use Classpath::{Compile, Provided, Runtime, Test};
+        use Classpath::{Compile, Provided, Runtime, Suite, Test};
         assert_eq!(carried(Compile, Compile), Some(Compile));
         assert_eq!(carried(Compile, Runtime), Some(Runtime));
         assert_eq!(carried(Compile, Provided), None);
@@ -1380,6 +1638,21 @@ mod tests {
         assert_eq!(carried(Provided, Compile), Some(Provided));
         assert_eq!(carried(Test, Compile), Some(Test));
         assert_eq!(carried(Compile, Test), None);
+        assert_eq!(carried(Suite, Compile), Some(Suite));
+        assert_eq!(
+            carried(Suite, Runtime),
+            Some(Suite),
+            "a suite has one classpath"
+        );
+        assert_eq!(carried(Suite, Provided), None);
+        assert_eq!(carried(Suite, Test), None);
+        assert_eq!(carried(Suite, Suite), None);
+        assert_eq!(
+            carried(Compile, Suite),
+            None,
+            "another member's suites are its own"
+        );
+        assert_eq!(carried(Test, Suite), None);
     }
 
     #[test]
@@ -1410,6 +1683,331 @@ mod tests {
         assert_eq!(keys, ["g:x:1.0", "a/driver (a/libs/d.jar)"]);
         assert_eq!(aggregate.dev_dependencies.len(), 1);
         assert!(warnings[0].contains("`g:x` is declared at 1.0 by `a` and at 2.0 by `b`"));
+    }
+
+    #[test]
+    fn what_a_suite_names_orders_the_build_and_reaches_that_suite_only() {
+        let tree = Tree::new("suite-members");
+        tree.write(
+            "jrs.toml",
+            "[workspace]\nmembers = ['app', 'harness', 'fixtures', 'core', 'cli']\n",
+        )
+        .write(
+            "app/jrs.toml",
+            &member(
+                "app",
+                "[dependencies]\ncore = { path = '../core' }\n\
+                 [test.suites.integration]\ntest-dir = 'it'\n\
+                 [test.suites.integration.dependencies]\nharness = { path = '../harness' }\n\
+                 [test.suites.e2e]\ntest-dir = 'e2e'\n",
+            ),
+        )
+        .write(
+            "harness/jrs.toml",
+            &member(
+                "harness",
+                "[dependencies]\nfixtures = { path = '../fixtures' }\ncore = { path = '../core' }\n",
+            ),
+        )
+        .write("fixtures/jrs.toml", &member("fixtures", ""))
+        .write("core/jrs.toml", &member("core", ""))
+        .write(
+            "cli/jrs.toml",
+            &member("cli", "[dependencies]\napp = { path = '../app' }\n"),
+        );
+        let ws = tree.load().unwrap();
+        let name = |i: usize| ws.members[i].manifest.name.as_str();
+        let named = |members: Vec<usize>| -> Vec<&str> { members.into_iter().map(name).collect() };
+        let integration = || vec!["integration".to_string()];
+
+        assert_eq!(
+            named(ws.order.clone()),
+            ["fixtures", "core", "harness", "app", "cli"],
+            "harness is built before the suite that names it, as a dev dependency would be"
+        );
+        assert_eq!(
+            named(ws.with_upstream(&[0])),
+            ["fixtures", "core", "harness", "app"]
+        );
+        assert_eq!(
+            ws.members[0].suite_modules,
+            [("integration".to_string(), vec![1])]
+        );
+
+        let reach: Vec<(&str, Classpath, Vec<String>)> = ws
+            .reach(0)
+            .into_iter()
+            .map(|r| (name(r.member), r.classpath, r.suites))
+            .collect();
+        assert_eq!(
+            reach,
+            [
+                ("core", Classpath::Compile, vec![]),
+                ("harness", Classpath::Suite, integration()),
+                ("fixtures", Classpath::Suite, integration()),
+            ],
+            "what the suite's member depends on comes with it, for that suite"
+        );
+
+        let upstream = ws.upstream_of(0);
+        let sees = |who: &str, suite: &str| {
+            upstream
+                .iter()
+                .find(|u| u.name == who)
+                .unwrap()
+                .sees_suite(suite)
+        };
+        assert!(sees("core", "integration") && sees("core", "e2e"));
+        assert!(sees("harness", "integration") && sees("fixtures", "integration"));
+        assert!(!sees("harness", "e2e") && !sees("fixtures", "e2e"));
+        let direct: Vec<(&str, bool)> = upstream
+            .iter()
+            .map(|u| (u.name.as_str(), u.direct))
+            .collect();
+        assert_eq!(
+            direct,
+            [("core", true), ("harness", true), ("fixtures", false)]
+        );
+
+        assert_eq!(
+            named(ws.upstream(4).into_iter().map(|(i, _)| i).collect()),
+            ["app", "core"],
+            "a member that depends on app does not get its suites' members"
+        );
+        assert_eq!(
+            named(ws.with_upstream(&[4])),
+            ["fixtures", "core", "harness", "app", "cli"]
+        );
+    }
+
+    #[test]
+    fn a_suite_that_closes_a_loop_is_a_cycle_like_any_other_edge() {
+        let tree = Tree::new("suite-cycle");
+        tree.write("jrs.toml", "[workspace]\nmembers = ['a', 'b']\n")
+            .write(
+                "a/jrs.toml",
+                &member(
+                    "a",
+                    "[test.suites.it]\ntest-dir = 'it'\n\
+                     [test.suites.it.dependencies]\nb = { path = '../b' }\n",
+                ),
+            )
+            .write(
+                "b/jrs.toml",
+                &member("b", "[dependencies]\na = { path = '../a' }\n"),
+            );
+        let message = tree.load().unwrap_err().to_string();
+        assert!(message.contains("a → b → a"), "{message}");
+    }
+
+    #[test]
+    fn a_suites_path_names_a_member_by_its_name_too() {
+        let tree = Tree::new("suite-names");
+        tree.write("jrs.toml", "[workspace]\nmembers = ['a', 'b']\n")
+            .write(
+                "a/jrs.toml",
+                &member(
+                    "a",
+                    "[test.suites.it]\ntest-dir = 'it'\n\
+                     [test.suites.it.dependencies]\nlib = { path = '../b' }\n",
+                ),
+            )
+            .write("b/jrs.toml", &member("b", ""));
+        let message = tree.load().unwrap_err().to_string();
+        assert!(
+            message.contains("test.suites.it.dependencies")
+                && message.contains("which is the member `b`"),
+            "{message}"
+        );
+
+        let tree = Tree::new("suite-stranger");
+        tree.write("jrs.toml", "[workspace]\nmembers = ['a']\n")
+            .write(
+                "a/jrs.toml",
+                &member(
+                    "a",
+                    "[test.suites.it]\ntest-dir = 'it'\n\
+                     [test.suites.it.dependencies]\nb = { path = '../b' }\n",
+                ),
+            );
+        let message = tree.load().unwrap_err().to_string();
+        assert!(
+            message.contains("test.suites.it.dependencies")
+                && message.contains("not a member of the workspace"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn the_aggregate_merges_suites_by_name_and_keeps_their_libraries_apart() {
+        let tree = Tree::new("aggregate-suites");
+        tree.write("jrs.toml", "[workspace]\nmembers = ['a', 'b']\n")
+            .write(
+                "a/jrs.toml",
+                &member(
+                    "a",
+                    "[dependencies]\n'g:x' = '1.0'\n\
+                     [test.suites.it]\ntest-dir = 'it'\n\
+                     [test.suites.it.dependencies]\n'g:lib' = '1.0'\ndriver = { path = 'libs/d.jar' }\n",
+                ),
+            )
+            .write(
+                "b/jrs.toml",
+                &member(
+                    "b",
+                    "[test.suites.it]\ntest-dir = 'it'\n\
+                     [test.suites.it.dependencies]\n'g:lib' = '2.0'\n'g:more' = '1.0'\n\
+                     [test.suites.e2e]\ntest-dir = 'e2e'\n\
+                     [test.suites.e2e.dependencies]\n'g:x' = '3.0'\n",
+                ),
+            );
+        let ws = tree.load().unwrap();
+        let (aggregate, warnings) = ws.aggregate().unwrap();
+
+        let suites: Vec<(&str, Vec<String>)> = aggregate
+            .test
+            .suites
+            .iter()
+            .map(|s| {
+                (
+                    s.name.as_str(),
+                    s.dependencies.iter().map(Dependency::to_string).collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            suites,
+            [
+                (
+                    "it",
+                    vec![
+                        "g:lib:1.0".to_string(),
+                        "a/driver (a/libs/d.jar)".to_string(),
+                        "g:more:1.0".to_string()
+                    ]
+                ),
+                ("e2e", vec!["g:x:3.0".to_string()]),
+            ],
+            "one `it` for both members, and the first version of a library wins"
+        );
+        assert_eq!(
+            aggregate
+                .dependencies
+                .iter()
+                .map(Dependency::to_string)
+                .collect::<Vec<_>>(),
+            ["g:x:1.0"],
+            "a suite's libraries are not the project's"
+        );
+        assert!(aggregate.dev_dependencies.is_empty());
+        assert!(
+            warnings.iter().any(|w| w.contains(
+                "`g:lib` is declared at 1.0 by `a`'s test suite `it` and at 2.0 by `b`'s test \
+                 suite `it`"
+            )),
+            "{warnings:?}"
+        );
+        assert!(
+            warnings.iter().any(|w| w
+                .contains("`g:x` is declared at 1.0 by `a` and at 3.0 by `b`'s test suite `e2e`")),
+            "{warnings:?}"
+        );
+    }
+
+    #[test]
+    fn a_members_share_puts_its_suites_libraries_on_those_suites() {
+        use crate::resolve::coord::Coord;
+        let tree = Tree::new("suite-share");
+        tree.write("jrs.toml", "[workspace]\nmembers = ['app', 'harness']\n")
+            .write(
+                "app/jrs.toml",
+                &member(
+                    "app",
+                    "[dev-dependencies]\n'g:testing' = '1.0'\n\
+                     [test.suites.integration]\ntest-dir = 'it'\n\
+                     [test.suites.integration.dependencies]\n'g:driver' = '1.0'\n\
+                     harness = { path = '../harness' }\n\
+                     [test.suites.e2e]\ntest-dir = 'e2e'\n",
+                ),
+            )
+            .write(
+                "harness/jrs.toml",
+                &member("harness", "[dependencies]\n'g:data' = '1.0'\n"),
+            );
+        let ws = tree.load().unwrap();
+
+        let package =
+            |gav: &str, classpath: Classpath, suites: &[&str], needs: &[&str]| ResolvedPackage {
+                coord: Coord::parse(gav).unwrap(),
+                classpath,
+                suites: suites.iter().map(ToString::to_string).collect(),
+                packaging: "jar".into(),
+                depth: 1,
+                direct: false,
+                dependencies: needs
+                    .iter()
+                    .map(|n| Coord::parse(&format!("{n}:1.0")).unwrap().ga())
+                    .collect(),
+                jar: None,
+                checksum: None,
+                managed: false,
+                mediated: false,
+            };
+        // What the workspace's one walk made of the aggregate: the default
+        // graph first, so driver-core is the tests' because testing needs it.
+        let graph = Resolution {
+            packages: vec![
+                package("g:data:1.0", Classpath::Compile, &[], &[]),
+                package("g:driver-core:1.0", Classpath::Test, &[], &[]),
+                package(
+                    "g:driver:1.0",
+                    Classpath::Suite,
+                    &["integration"],
+                    &["g:driver-core"],
+                ),
+                package("g:testing:1.0", Classpath::Test, &[], &["g:driver-core"]),
+            ],
+            ..Resolution::default()
+        };
+
+        let share = ws.project(0, &graph);
+        let of = |share: &Resolution, a: &str| {
+            let p = share.get(&Ga::new("g", a)).unwrap();
+            (p.classpath, p.suites.clone(), p.direct, p.depth)
+        };
+        let integration = vec!["integration".to_string()];
+        assert_eq!(
+            of(&share, "driver"),
+            (Classpath::Suite, integration.clone(), true, 1)
+        );
+        assert_eq!(
+            of(&share, "data"),
+            (Classpath::Suite, integration.clone(), false, 2),
+            "what the suite's member needs is on the suite, one step further out"
+        );
+        assert_eq!(
+            of(&share, "driver-core"),
+            (Classpath::Test, vec![], false, 2),
+            "the default tests need it as well, which is every suite's"
+        );
+        assert_eq!(of(&share, "testing"), (Classpath::Test, vec![], true, 1));
+        assert!(share.roots.is_empty());
+        assert_eq!(share.test_roots, [Ga::new("g", "testing")]);
+        assert_eq!(
+            share.suite_roots,
+            [SuiteRoots {
+                suite: "integration".to_string(),
+                roots: vec![Ga::new("g", "driver")],
+            }],
+            "the suites that declare nothing are left out"
+        );
+
+        let harness = ws.project(1, &graph);
+        assert_eq!(of(&harness, "data"), (Classpath::Compile, vec![], true, 1));
+        assert!(
+            harness.get(&Ga::new("g", "driver")).is_none(),
+            "the member's own share has nothing of its dependents' suites"
+        );
     }
 
     #[test]

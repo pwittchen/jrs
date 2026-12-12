@@ -234,7 +234,7 @@ post-package = ["checksum"]
 | `test.retries` | no | `0` | Run a failed test again up to this many times (§10.2). One that passes on a retry is reported as flaky, not as passed. `jrs test --retries <n>` overrides it. |
 | `test.forks` | no | one per 8 test classes, up to half the cores | Test JVMs a run's classes are split among, run at once (§10.2): Gradle's `maxParallelForks`, surefire's `<forkCount>`. `jrs test --forks <n>` overrides it; `1` keeps one JVM. |
 | `test.share-classes` | no | `false` | Map the dependency jars' classes into the test JVM from an archive (§10.2): `true` the AOT cache on JDK 25 and later and a dynamic class-data-sharing archive before, or where the AOT cache cannot be assembled; `"archive"` the dynamic archive on every JDK; `"aot"` the AOT cache on JDK 24 and later (the archive on an older JDK). The class directories then load through the launcher's own class loader, which is why it is opt-in. |
-| `test.suites.<name>.*` | no | — | A test suite (§10.2): `test-dir` (required), `test-resource-dir` (beside `test-dir`), `jvm-args`, `env`, `forks`, `retries`. Compiled against the main and default test classes and the test classpath into `target/suites/<name>/classes`, and run by `jrs test --suite <name>` only. |
+| `test.suites.<name>.*` | no | — | A test suite (§10.2): `test-dir` (required), `test-resource-dir` (beside `test-dir`), `jvm-args`, `env`, `forks`, `retries`, and `[test.suites.<name>.dependencies]`, its own libraries, local jars and workspace members, in the forms of `dependencies.*` but never `compile-only` or `runtime-only`. Compiled against the main and default test classes, the test classpath and its own dependencies into `target/suites/<name>/classes`, and run by `jrs test --suite <name>` only. |
 | `test.coverage-minimum` | no | `{}` | Ratios from 0 to 1 that `jrs test --coverage` must reach, per JaCoCo counter: `instruction`, `branch`, `line`, `complexity`, `method`, `class` — e.g. `{ line = 0.80, branch = 0.70 }` (§10.2). Ignored without `--coverage`. |
 | `package.add-modules` | no | `[]` | Modules a runtime image needs beyond what `jdeps` finds (§9.4). |
 | `package.manifest.*` | no | `{}` | Extra `MANIFEST.MF` main attributes, written after jrs's own in declaration order (§9.1). Values may use `{project.name}` and `{project.version}`; `Main-Class`, `Class-Path`, `Created-By`, `Manifest-Version` and `Name` are jrs's and refused. |
@@ -326,13 +326,23 @@ line is written only then, and `manifest-checksum` gains `[managed]`'s entries
 only when there are some, so a manifest without the table keeps its lockfile
 byte for byte.
 
-A `[[package]]`'s `classpath` is `compile`, `provided`, `runtime` or `test`
-(§8.2). A local jar (§8.8) is a `[[local]]` block after the packages: its
+A `[[package]]`'s `classpath` is `compile`, `provided`, `runtime`, `test` or
+`suite` (§8.2). A local jar (§8.8) is a `[[local]]` block after the packages: its
 `name`, its `path` as the manifest writes it, relative to the project root, its
 `classpath`, and a `sha256` checksum. It needs no new `version`: a jrs that
 predates local jars refuses the manifest's `path` key outright, so it never gets
 to rewrite such a lockfile. A lockfile without them is byte-identical to one
 written before they existed.
+
+A package only a test suite's own dependencies reach (§10.2) says
+`classpath = "suite"` and `suites`, the suites that name it, as in
+`suites = ["e2e"]`; a local jar a suite names says the same, and a
+`suite-roots` table after `test-roots` holds each suite's own entries,
+`suite-roots = { e2e = ["g:a"] }`. The lines are written only for a manifest
+whose suites declare dependencies, and `manifest-checksum` covers a suite's
+table only then, so a lockfile without them is byte-identical to one written
+before they existed, and none of this changes `version`. A jrs that predates
+them warns about the table as an unknown key and resolves without it.
 
 ### 4.5 Editing the manifest
 
@@ -342,7 +352,10 @@ line-based. It knows what jrs itself writes — one entry per line, a string or
 an inline table — and refuses anything else, with an error saying to edit the
 file by hand. That covers sub-table declarations, dotted keys and values
 spanning lines. The result must parse back as a manifest before it is written.
-If the new graph does not resolve, the original file is restored.
+If the new graph does not resolve, the original file is restored. The tables
+are `[dependencies]` and `[dev-dependencies]`: a test suite's own
+(§10.2) is written by hand, and `jrs remove` of a key only a suite names says
+so.
 
 ---
 
@@ -357,7 +370,7 @@ jrs <command> [options]
 | Command | Behaviour |
 | --- | --- |
 | `jrs build [--watch]` | Resolve → compile main sources → copy resources. `--watch` repeats on every change (§7.5). |
-| `jrs test [--debug[=port]]` | `build` + compile test sources + run the test engine (§10.2). `--rerun-failed` runs only what failed last time, `--fail-fast` stops at the first failure, `--retries <n>` overrides `test.retries`, `--forks <n>` overrides `test.forks`, `--shard <i>/<n>` runs the `i`-th of `n` slices of the test classes, `--all` runs every test class rather than those a change reaches, and never takes a passing run from the build cache (§7.8). |
+| `jrs test [--debug[=port]]` | `build` + compile test sources + run the test engine (§10.2). `--suite <name>` runs the suite `[test.suites.<name>]` declares instead, `--rerun-failed` runs only what failed last time, `--fail-fast` stops at the first failure, `--retries <n>` overrides `test.retries`, `--forks <n>` overrides `test.forks`, `--shard <i>/<n>` runs the `i`-th of `n` slices of the test classes, `--all` runs every test class rather than those a change reaches, and never takes a passing run from the build cache (§7.8). |
 | `jrs run [--debug[=port]] [-- args...]` | `build` + `java [<jdwp>] [<run.java-agents>] <run.jvm-args> -cp <cp> <main-class> args...`, in `run.cwd` with `run.env`. |
 | `jrs run --watch` | The same, and on every change to the main sources, resources or the manifest the program is stopped, rebuilt and started again (§7.5). |
 | `jrs package` | `build` + produce `target/<name>-<version>.jar`. |
@@ -373,7 +386,7 @@ jrs <command> [options]
 | `jrs install [--repo dir] [--sources] [--javadoc]` | Run `jrs package`, then write a jar without a `Class-Path`, a POM of what was built, and with the flags the sources and Javadoc jars, into `<repo>/<group path>/<artifact>/<version>/`, and list the version in `maven-metadata-local.xml`. The repository is `--repo`, or `<localRepository>` in `~/.m2/settings.xml`, the one piece of Maven's configuration jrs reads, or `~/.m2/repository`. Needs `project.group`; a local jar in `[dependencies]` is refused (exit `2`). At a workspace root, every member, upstream members first (`specs/REACH.md` §4). |
 | `jrs clean` | Remove `target/`. |
 | `jrs tree [--depth n] [--why artifact] [--tool name] [--task name]` | Print the resolved dependency graph, `n` levels deep, inverted from one artifact to the manifest, a compiler's own graph (§7.7), or a task's (§7.6). |
-| `jrs classpath [--test \| --runtime]` | Print the resolved classpath to stdout. |
+| `jrs classpath [--test \| --runtime \| --suite <name>]` | Print the resolved classpath to stdout; `--suite` a test suite's (§10.2): its own classes, the test and main classes, then the jars the default tests have and the suite's own. |
 | `jrs update` | Re-resolve and rewrite `jrs.lock`; re-check every cached snapshot. |
 | `jrs verify` | Re-hash the cached jars against the checksums in `jrs.lock`; exit `1` on a mismatch. |
 | `jrs outdated` | List declared dependencies and `[managed]` entries with newer releases, from `maven-metadata.xml`. |
@@ -675,6 +688,11 @@ within a version.
     "output": "/work/my-app/target/classes"
   },
   "test": { the same keys, "output": "/work/my-app/target/test-classes" },
+  "suites": [                              only with [test.suites.*], after "test"
+    { "name": "integration", the same keys as "test", with
+      "output": "/work/my-app/target/suites/integration/classes", and
+      "classpath": [ … ] }                 the jars the suite compiles and runs against; null with --no-deps
+  ],
   "target-dir": "/work/my-app/target",
   "jar": "/work/my-app/target/my-app-1.0.0.jar",
   "classpaths": {                          null with --no-deps
@@ -704,9 +722,15 @@ within a version.
 - `sources` is the dependency's `-sources.jar` when it is in the cache, and
   `null` otherwise. A classified artifact (natives, a platform build) points
   at its main artifact's sources.
+- `suites` has one entry per test suite (§10.2), in declaration order: the
+  keys of `test` for the suite's own directories, and its `classpath`, the
+  jars of `test` and the suite's own, in the build's order. A project without
+  suites has no `suites` key, so its model is what it was.
 - In a workspace, a member's model adds `workspace` (the root's directory) and
   `modules` (the members it depends on, each with its classes directory and
-  classpath) after `tasks`, and its `lockfile` is the root's. At the root,
+  classpath) after `tasks`, and its `lockfile` is the root's. A member only
+  test suites name has `"classpath": "suite"` and `suites`, the names of the
+  suites whose classpath it is on. At the root,
   `jrs metadata` prints the workspace's model instead: `version`, `jrs`, a
   `workspace` object and a `members` array of the members' models
   ([WORKSPACES.md §7](specs/WORKSPACES.md#7-tooling)). A single project's model
@@ -1610,16 +1634,19 @@ every published version, which `jrs outdated` and `jrs add` read.
    settled before mediation (step 3), so every path to a managed artifact
    asks for the same version and there is nothing to mediate; as in Maven, a
    version the manifest declares still wins for its own dependency, at depth 1.
-   Every package also lands on one of four classpaths:
+   Every package also lands on one of five classpaths:
    - compile: needed at runtime too
    - provided: a `compile-only` dependency, and whatever only it brings in
    - runtime: a `runtime-only` dependency, and whatever only it brings in —
      run, packaged and tested with, never compiled against by the main sources
    - test
+   - suite: reached only from a test suite's own dependencies (§10.2), and so
+     on the classpath of the suites that name it, and of no other
 
    A package reached several ways lands everywhere one of them puts it:
    `provided` and `runtime` together make `compile`, and `test` adds nothing
-   to either, since tests see every classpath. The test sources compile and run
+   to either, since tests see every classpath; `suite`, which only a suite
+   sees, adds nothing to any of them. The test sources compile and run
    against one classpath, so a `runtime-only` jar is on both, as Maven's
    `runtime` scope is. A package widened after its own dependencies were walked
    hands the wider classpath down to them.
@@ -1629,6 +1656,20 @@ every published version, which `jrs outdated` and `jrs add` read.
 Cycles in the graph are possible in the wild; the `seen` set makes them
 terminate. Version ranges (`[1.0,2.0)`) are **rejected with a clear error** in
 v1 rather than silently mishandled.
+
+**Test suites.** What the suites' own `[test.suites.<name>.dependencies]`
+name (§10.2) is walked last, in layers: the main sources' and the default
+tests' graph is settled first, as it is for a manifest without suites, and
+then the suites' roots seed a walk of the same kind, suite by suite in
+declaration order, over the same selected set. So a suite never changes what
+the layer before it settled: a package already selected keeps its version and
+its classpath, and a suite that asks for another version of one gets the
+selected one, with a warning that names the suite and both versions, even if
+its request is nearer than the one that was taken. Between suites,
+nearest-wins holds, ties to the suite declared first, and a package two
+suites reach is on both. A package the default tests reach as well lands on
+`test` or wider, which every suite has, and names no suite. A `[managed]`
+version still replaces whatever a POM or a suite asks for.
 
 ### 8.3 Caching
 
@@ -1783,13 +1824,14 @@ error says that too.
 
 ### 8.8 Local jars
 
-`name = { path = "libs/driver.jar" }`, in either dependency table, takes a jar
+`name = { path = "libs/driver.jar" }`, in any of the dependency tables, takes a jar
 kept in the project as it is: no POM, no transitive graph, no mediation. It has
 no coordinate, so its key is a name of its own (letters, digits, `.`, `-` and
 `_`), which `jrs tree`, `jrs tree --why` and `jrs remove` use. The path is
 relative to the project root and may not leave it; `version`, `classifier` and
 `exclusions` do not go with it. `compile-only` and `runtime-only` apply as to
-any dependency, and in `[dev-dependencies]` the jar is on the test classpath. On
+any dependency, and in `[dev-dependencies]` the jar is on the test classpath,
+in a test suite's table on that suite's. On
 a classpath, local jars come after the declared coordinates and before the
 transitive ones, sorted by name.
 
@@ -2413,14 +2455,28 @@ serial number, so the same inputs write the same bytes (§9.2's determinism).
 - `[test.suites.<name>]` declares a second set of tests with sources of
   their own, and `jrs test --suite <name>` runs it instead of the default
   ones: a compile unit `suite-<name>` into `target/suites/<name>/classes`,
-  whose classpath is the default test classes, the main classes and the test
-  classpath, and whose fingerprint holds the API of both class directories;
-  its resources synced beside it; one launcher run with the suite's own
-  `jvm-args`, `env`, `forks` and `retries` (`test.java-agents` and JaCoCo
-  still apply), reporting into `target/suites/<name>/test-reports`. A suite has
-  no dependencies of its own, which keeps the lockfile one graph: Gradle's
-  `e2eImplementation.extendsFrom testImplementation` is the common case, and a
-  suite-only library goes in `[dev-dependencies]`.
+  whose classpath is the default test classes, the main classes, the test
+  classpath and the suite's own dependencies, and whose fingerprint holds the
+  API of both class directories; its resources synced beside it; one launcher
+  run with the suite's own `jvm-args`, `env`, `forks` and `retries`
+  (`test.java-agents` and JaCoCo still apply), reporting into
+  `target/suites/<name>/test-reports`.
+- `[test.suites.<name>.dependencies]` is the suite's own table, Gradle's
+  `e2eImplementation`, which `extendsFrom testImplementation` as it does there:
+  the entries of `dependencies.*` (§4.2), a version left out for `[managed]`,
+  a local jar (§8.8) and, in a workspace, a member by `path`, but never
+  `compile-only` or `runtime-only`, since a suite compiles and runs against
+  one classpath. Its libraries join the project's one resolution and
+  lockfile but land on the `suite` classpath (§8.2): the suite's and no
+  other's, so not the default tests', not another suite's and not what is run
+  or packaged. A test under `project.test-dir` that uses one does not
+  compile, as in Gradle; a suite that does not name it does not run against
+  it. A version the main sources or the default tests settled is not the
+  suite's to change (§8.2). A member a suite names is built before the
+  member that has the suite, as a `[dev-dependencies]` member is, with the
+  same cycle error, and its classes go on that suite's classpath with what it
+  depends on, and reach no member that depends on this one
+  ([WORKSPACES.md §4](specs/WORKSPACES.md#4-module-dependencies)).
 - `test.coverage-minimum = { line = 0.80, branch = 0.70 }` makes
   `jrs test --coverage` exit `1` when a project-wide total in `jacoco.xml` is
   below its minimum, and the error names both numbers. The counters are
@@ -2533,6 +2589,13 @@ the conventional declarative subset, and is explicit about the fact:
   `[dependencies]`; `compileOnly` and `runtimeOnly` → `[dependencies]` as
   `compile-only` and `runtime-only`, and both of one library as a plain entry;
   `testImplementation`, `testRuntimeOnly` → `[dev-dependencies]`).
+- `integrationImplementation`, `integrationApi`, `integrationCompileOnly` and
+  `integrationRuntimeOnly` (and the old `integrationCompile` and
+  `integrationRuntime`), named after the source set a `Test` task runs (below)
+  → that suite's `[test.suites.<name>.dependencies]`, a `compileOnly` or
+  `runtimeOnly` one as a plain entry, since a suite has one classpath; a
+  `project(":x")` in a multi-project build becomes a member by `path` there
+  too.
 - `files('libs/a.jar')` and `fileTree(dir: 'libs', include: ['*.jar'])` with
   literal arguments → local jars (§8.8), named after their files. A `fileTree`
   is expanded to the jars it holds when jrs migrates, one entry each, with a

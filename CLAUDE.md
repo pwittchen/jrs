@@ -303,6 +303,15 @@ regression, not a style nit.
   wins for its own dependency. A dependency written without a version (`{}`,
   `Dependency::is_managed`) takes it from there. A manifest without the table
   keeps its `manifest-checksum` and its lockfile byte for byte.
+- **A suite's own dependencies are resolved last.** A
+  `[test.suites.<name>.dependencies]` entry seeds a second walk over what the
+  main sources and the default tests settled (`resolve::suite_seed`), on
+  `Classpath::Suite`, so a suite adds packages and never moves the version of
+  one they reach; `Resolution::suite_classpath` is one suite's, and
+  `Classpath::tests` is what the default tests see. `jrs.lock` marks them
+  `classpath = "suite"` with `suites`, and `suite-roots` lists each suite's
+  own; a manifest whose suites declare nothing keeps its `manifest-checksum`
+  and its lockfile byte for byte.
 
 ## Tests
 

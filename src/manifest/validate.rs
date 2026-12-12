@@ -5,7 +5,9 @@
 use std::path::Path;
 
 use super::template::{Placeholder, Template};
-use super::{Dependency, Managed, Manifest, RESERVED_TASK_NAMES, TaskDef};
+use super::{
+    Dependency, Managed, Manifest, ModuleDependency, RESERVED_TASK_NAMES, TaskDef, TestSuite,
+};
 use crate::compile::lang::{self, Language};
 use crate::error::{JrsError, Result};
 
@@ -184,10 +186,12 @@ pub(super) fn check_classifier(dep: &Dependency, section: &str, key: &str) -> Re
 
 /// A dependency that leaves its version out takes it from `[managed]`. With a
 /// BOM there, whether it covers the artifact is only known once the BOM is
-/// read, at resolution; without one, the table has to name it.
+/// read, at resolution; without one, the table has to name it. A suite's own
+/// table is held to it like the others.
 pub(super) fn check_versionless(
     dependencies: &[Dependency],
     dev_dependencies: &[Dependency],
+    suites: &[TestSuite],
     managed: &[Managed],
 ) -> Result<()> {
     if managed.iter().any(|m| m.bom) {
@@ -195,8 +199,17 @@ pub(super) fn check_versionless(
     }
     let tables = dependencies
         .iter()
-        .map(|d| ("dependencies", d))
-        .chain(dev_dependencies.iter().map(|d| ("dev-dependencies", d)));
+        .map(|d| ("dependencies".to_string(), d))
+        .chain(
+            dev_dependencies
+                .iter()
+                .map(|d| ("dev-dependencies".to_string(), d)),
+        )
+        .chain(suites.iter().flat_map(|s| {
+            s.dependencies
+                .iter()
+                .map(move |d| (s.dependencies_section(), d))
+        }));
     for (section, d) in tables {
         let covered = managed
             .iter()
@@ -215,6 +228,36 @@ pub(super) fn check_versionless(
                 d.artifact
             )));
         }
+    }
+    Ok(())
+}
+
+/// A suite's classpath is one classpath, that its tests compile and run
+/// against alike, so `compile-only` and `runtime-only`, which choose between
+/// two, mean nothing in its table (as in `[dev-dependencies]`).
+pub(super) fn check_suite_classpath(
+    section: &str,
+    dependencies: &[Dependency],
+    modules: &[ModuleDependency],
+) -> Result<()> {
+    let flags = dependencies
+        .iter()
+        .map(|d| (d.key(), d.compile_only, d.runtime_only))
+        .chain(
+            modules
+                .iter()
+                .map(|m| (m.name.clone(), m.compile_only, m.runtime_only)),
+        );
+    for (key, compile_only, runtime_only) in flags {
+        let flag = match (compile_only, runtime_only) {
+            (true, _) => "compile-only",
+            (_, true) => "runtime-only",
+            _ => continue,
+        };
+        return Err(JrsError::manifest(format!(
+            "`{section}.\"{key}\"`: `{flag}` only means something in [dependencies]; a suite's \
+             classpath is one classpath, that its tests compile and run against alike"
+        )));
     }
     Ok(())
 }
