@@ -2771,6 +2771,7 @@ fn read_kotlin(script: &str, plugins: &[Plugin], out: &mut Manifest, report: &mu
         report.migrated(format!("java.jdk = {jdk} (from kotlin {{ jvmToolchain }})"));
     }
     read_kotlinc_args(script, out, report);
+    read_explicit_api(script, out, report);
 }
 
 /// `freeCompilerArgs` → `[kotlin] kotlinc-args`, when every argument is a
@@ -2839,6 +2840,53 @@ fn read_kotlinc_args(script: &str, out: &mut Manifest, report: &mut Report) {
         "[kotlin] kotlinc-args = {args:?} (from the Kotlin compiler options)"
     ));
     kotlin.compiler_args.extend(args);
+}
+
+/// `explicitApi()`, `explicitApiWarning()` or `explicitApi = ExplicitApiMode.Strict`
+/// in `kotlin { }` → `[kotlin] main-kotlinc-args`: Gradle's explicit API mode
+/// checks a module's main sources and leaves its tests alone, which a shared
+/// `kotlinc-args` would not.
+fn read_explicit_api(script: &str, out: &mut Manifest, report: &mut Report) {
+    let mode = kotlin_lines(script).into_iter().find_map(|line| {
+        let compact: String = line.chars().filter(|c| !c.is_whitespace()).collect();
+        if compact.contains("explicitApiWarning()") {
+            return Some("warning");
+        }
+        if compact.contains("explicitApi()") {
+            return Some("strict");
+        }
+        let (_, value) = compact.split_once("explicitApi=")?;
+        let value = value.trim_end_matches('}');
+        if value.ends_with("ExplicitApiMode.Strict") {
+            Some("strict")
+        } else if value.ends_with("ExplicitApiMode.Warning") {
+            Some("warning")
+        } else {
+            None
+        }
+    });
+    let Some(mode) = mode else {
+        return;
+    };
+    let flag = format!("-Xexplicit-api={mode}");
+    let Some(kotlin) = out
+        .languages
+        .iter_mut()
+        .find(|c| c.language == Language::Kotlin)
+    else {
+        report.skipped(format!(
+            "explicitApi — no [kotlin] table was written to hold `{flag}`"
+        ));
+        return;
+    };
+    if kotlin.compiler_args.contains(&flag) || kotlin.main_compiler_args.contains(&flag) {
+        return;
+    }
+    report.migrated(format!(
+        "[kotlin] main-kotlinc-args = [{flag:?}] (from explicitApi, which checks the main \
+         sources only)"
+    ));
+    kotlin.main_compiler_args.push(flag);
 }
 
 /// Whether a `freeCompilerArgs` statement is made of string literals and the
@@ -3797,6 +3845,66 @@ application {
             2,
             "{skipped}"
         );
+    }
+
+    #[test]
+    fn explicit_api_mode_becomes_main_kotlinc_args() {
+        let dir = Dir::new("explicit-api");
+        let plugin = "plugins {\n  kotlin(\"jvm\") version \"2.2.21\"\n}\n";
+        let strict = &["-Xexplicit-api=strict"][..];
+        let warning = &["-Xexplicit-api=warning"][..];
+        for (body, expected) in [
+            ("kotlin {\n  explicitApi()\n}\n", strict),
+            ("kotlin { explicitApi() }\n", strict),
+            ("kotlin {\n  explicitApiWarning()\n}\n", warning),
+            (
+                "kotlin {\n  explicitApi = ExplicitApiMode.Strict\n}\n",
+                strict,
+            ),
+            ("kotlin { explicitApi = ExplicitApiMode.Strict }\n", strict),
+            (
+                "kotlin {\n  explicitApi = org.jetbrains.kotlin.gradle.dsl.ExplicitApiMode.Warning\n}\n",
+                warning,
+            ),
+            (
+                "kotlin {\n  explicitApi = ExplicitApiMode.Disabled\n}\n",
+                &[][..],
+            ),
+            ("kotlin {\n  jvmToolchain(21)\n}\n", &[][..]),
+        ] {
+            let migration = dir.migrate(&format!("{plugin}{body}"));
+            let kotlin = &migration.manifest.languages[0];
+            assert_eq!(kotlin.main_compiler_args, expected, "{body}");
+            assert!(
+                kotlin.compiler_args.is_empty() && kotlin.test_compiler_args.is_empty(),
+                "the tests are not in explicit API mode: {body}"
+            );
+            assert!(migration.report.not_migrated.is_empty(), "{body}");
+        }
+
+        let both = dir.migrate(&format!(
+            "{plugin}kotlin {{\n  explicitApi()\n  compilerOptions {{\n    \
+             freeCompilerArgs.add(\"-Xjsr305=strict\")\n  }}\n}}\n"
+        ));
+        let kotlin = &both.manifest.languages[0];
+        assert_eq!(kotlin.compiler_args, ["-Xjsr305=strict"]);
+        assert_eq!(kotlin.main_compiler_args, ["-Xexplicit-api=strict"]);
+        let text = both.render_manifest();
+        assert!(
+            text.contains(
+                "kotlinc-args = [\"-Xjsr305=strict\"]\n\
+                 main-kotlinc-args = [\"-Xexplicit-api=strict\"]\n"
+            ),
+            "{text}"
+        );
+        let again = Manifest::parse(&text, &dir.path.join("jrs.toml"), &dir.path).unwrap();
+        assert_eq!(again.languages, both.manifest.languages);
+
+        let unpinned =
+            dir.migrate("plugins {\n  kotlin(\"jvm\")\n}\nkotlin {\n  explicitApi()\n}\n");
+        assert!(unpinned.manifest.languages.is_empty());
+        let skipped = unpinned.report.not_migrated.join("\n");
+        assert!(skipped.contains("-Xexplicit-api=strict"), "{skipped}");
     }
 
     #[test]

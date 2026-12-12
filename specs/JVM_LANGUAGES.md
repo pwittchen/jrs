@@ -163,7 +163,16 @@ groovyc-args = ["--compile-static"]
 | `<lang>.source-dir` | no | `src/main/<lang>` | An extra main source root. |
 | `<lang>.test-dir` | no | `src/test/<lang>` | An extra test source root. |
 | `kotlin.kotlinc-args` / `scala.scalac-args` / `groovy.groovyc-args` | no | `[]` | Appended verbatim after jrs's flags, like `java.javac-args`. |
+| `kotlin.main-kotlinc-args` / `scala.main-scalac-args` / `groovy.main-groovyc-args` | no | `[]` | Appended after the shared ones, for the main unit's compiler alone. |
+| `kotlin.test-kotlinc-args` / `scala.test-scalac-args` / `groovy.test-groovyc-args` | no | `[]` | Appended after the shared ones, for the test unit's compiler and each suite's. |
 | `<lang>.compiler-jvm-args` | no | `[]` | `java` flags for the compiler's JVM: heap and stack size mostly. `-Xss` matters for scalac. |
+
+The shared flags are jrs's own ones first, then the `*-args` of the table, then
+the unit's `main-*` or `test-*` ones, so where two disagree the later wins;
+neither per-unit key needs the shared one. They are in that unit's fingerprint
+and build-cache key and in no one else's, which is what stops a test flag from
+recompiling the main classes (or serving them stale). A suite's flags are the
+test unit's; a suite table has none of its own.
 
 The table's presence turns the language on. An empty `[kotlin]` without a
 `version` is a manifest error that names the key. Unknown keys warn (SPEC §4.3).

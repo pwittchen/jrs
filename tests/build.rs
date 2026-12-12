@@ -3306,10 +3306,14 @@ const KOTLIN_APP: &str = "[project]\nname = \"mixed\"\nversion = \"1.0.0\"\n\
     main-class = \"com.example.App\"\n\n[kotlin]\nversion = \"2.9.9\"\n";
 
 fn kotlin_app(scratch: &Scratch, toolchain: &Toolchain) -> Polyglot {
+    kotlin_app_with(scratch, toolchain, KOTLIN_APP)
+}
+
+fn kotlin_app_with(scratch: &Scratch, toolchain: &Toolchain, manifest: &str) -> Polyglot {
     Polyglot::new(
         scratch,
         toolchain,
-        KOTLIN_APP,
+        manifest,
         &[
             ("src/main/kotlin/com/example/Greeter.kt", GREETER_KT),
             ("src/main/java/com/example/Util.java", UTIL_JAVA),
@@ -3421,13 +3425,17 @@ fn a_mixed_kotlin_project_compiles_in_two_steps_and_runs() {
 
 /// `jrs build --watch` keeps one `kotlinc` worker for the session beside
 /// its `javac` one, and a forked `kotlinc` reads the compiler argfile the
-/// worker does.
+/// worker does, so the unit's own `main-kotlinc-args` reach the worker too.
 #[test]
 fn a_watch_session_compiles_kotlin_in_one_kotlinc_worker() {
     use std::io::BufRead as _;
     let toolchain = require_jdk!();
     let scratch = Scratch::new("watch-kotlinc");
-    let p = kotlin_app(&scratch, &toolchain);
+    let p = kotlin_app_with(
+        &scratch,
+        &toolchain,
+        &format!("{KOTLIN_APP}main-kotlinc-args = [\"-Xexplicit-api=strict\"]\n"),
+    );
 
     // Forked first: the launcher's argfile hands kotlinc its own.
     let (code, _, stderr) = p.jrs(&["build"]);
@@ -3525,6 +3533,10 @@ fn a_watch_session_compiles_kotlin_in_one_kotlinc_worker() {
     assert!(
         kotlinc.contains(&"support=fake-compiler-support".to_string()),
         "the worker runs with the compiler's whole graph: {kotlinc:?}"
+    );
+    assert!(
+        kotlinc.contains(&"-Xexplicit-api=strict".to_string()),
+        "the worker is given the unit's own flags: {kotlinc:?}"
     );
 }
 
@@ -3831,6 +3843,120 @@ fn kotlin_tests_see_the_main_modules_internals() {
         std::fs::canonicalize(friends).unwrap(),
         std::fs::canonicalize(&classes).unwrap()
     );
+}
+
+const GREETER_TEST_KT: &str = "package com.example;\n\nclass GreeterTest {\n    String probe() {\n        \
+     return Greeter.greet(\"test\");\n    }\n}\n";
+
+/// `main-kotlinc-args` and `test-kotlinc-args` reach their own unit, after
+/// the shared `kotlinc-args`, and key that unit's fingerprint and build-cache
+/// entry alone: a flag for the tests never recompiles or re-keys the main
+/// classes, and the other way round.
+#[test]
+fn per_unit_kotlinc_args_reach_their_unit_and_key_only_its_cache() {
+    let toolchain = require_jdk!();
+    let scratch = Scratch::new("lang-kotlin-unit-args");
+    let p = kotlin_app_with(
+        &scratch,
+        &toolchain,
+        &format!(
+            "{KOTLIN_APP}kotlinc-args = [\"-Xshared\"]\n\
+             main-kotlinc-args = [\"-Xexplicit-api=strict\"]\n\
+             test-kotlinc-args = [\"-Xtests-v1\"]\n"
+        ),
+    );
+    scratch.write(
+        "app/src/test/kotlin/com/example/GreeterTest.kt",
+        GREETER_TEST_KT,
+    );
+    let edit = |from: &str, to: &str| {
+        let manifest = p.root.join("jrs.toml");
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        assert!(text.contains(from), "{text}");
+        std::fs::write(&manifest, text.replace(from, to)).unwrap();
+    };
+    let test = || {
+        let (code, _, stderr) = p.jrs(&["test"]);
+        assert_eq!(code, 1, "{stderr}");
+        assert!(
+            stderr.contains("needs JUnit"),
+            "the tests compiled: {stderr}"
+        );
+        stderr
+    };
+    let at = |args: &[String], arg: &str| args.iter().position(|a| a == arg);
+    let entries = || entries_in(&p.cache).len();
+
+    test();
+    let main = p.record("classes", "kotlinc");
+    let tests = p.record("test-classes", "kotlinc");
+    assert!(
+        at(&main, "-module-name") < at(&main, "-Xshared")
+            && at(&main, "-Xshared") < at(&main, "-Xexplicit-api=strict"),
+        "jrs's flags, the shared ones, then the unit's: {main:?}"
+    );
+    assert!(at(&main, "-Xtests-v1").is_none(), "{main:?}");
+    assert!(
+        at(&tests, "-Xshared") < at(&tests, "-Xtests-v1") && at(&tests, "-Xtests-v1").is_some(),
+        "{tests:?}"
+    );
+    assert!(at(&tests, "-Xexplicit-api=strict").is_none(), "{tests:?}");
+    for (unit, flag, other) in [
+        ("main", "-Xexplicit-api=strict", "-Xtests-v1"),
+        ("test", "-Xtests-v1", "-Xexplicit-api=strict"),
+    ] {
+        let argfile = format!("target/.jrs/kotlinc-{unit}.compiler.args");
+        let flags = std::fs::read_to_string(p.root.join(&argfile)).unwrap();
+        assert!(
+            flags.contains(flag) && !flags.contains(other),
+            "{argfile}: {flags}"
+        );
+    }
+    assert_eq!(entries(), 2, "main and tests are stored apart");
+
+    // A flag for the tests: the tests compile, the main classes stay.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let main_at = p.modified("target/classes.fake-kotlinc");
+    let tests_at = p.modified("target/test-classes.fake-kotlinc");
+    edit("-Xtests-v1", "-Xtests-v2");
+    let stderr = test();
+    assert!(stderr.contains("Fresh mixed v1.0.0"), "{stderr}");
+    assert_eq!(p.modified("target/classes.fake-kotlinc"), main_at);
+    assert_ne!(p.modified("target/test-classes.fake-kotlinc"), tests_at);
+    assert!(at(&p.record("test-classes", "kotlinc"), "-Xtests-v2").is_some());
+    assert_eq!(entries(), 3);
+
+    // A flag for the main classes: they compile, and the tests, which see
+    // the same API, do not.
+    let main_at = p.modified("target/classes.fake-kotlinc");
+    let tests_at = p.modified("target/test-classes.fake-kotlinc");
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    edit("-Xexplicit-api=strict", "-Xexplicit-api=warning");
+    test();
+    assert_ne!(p.modified("target/classes.fake-kotlinc"), main_at);
+    assert!(at(&p.record("classes", "kotlinc"), "-Xexplicit-api=warning").is_some());
+    assert_eq!(p.modified("target/test-classes.fake-kotlinc"), tests_at);
+    assert_eq!(entries(), 4);
+
+    // From the build cache, with nothing in target/: every unit finds the
+    // entry its own flags made, so nothing new is stored.
+    assert_eq!(p.jrs(&["clean"]).0, 0);
+    let stderr = test();
+    assert!(!stderr.contains("Compiling"), "{stderr}");
+    assert_eq!(entries(), 4);
+    // A third flag for the tests misses for the tests alone.
+    edit("-Xtests-v2", "-Xtests-v3");
+    assert_eq!(p.jrs(&["clean"]).0, 0);
+    let stderr = test();
+    assert!(
+        stderr.contains("Restored mixed v1.0.0 (from the build cache)"),
+        "the main classes still hit: {stderr}"
+    );
+    assert!(
+        stderr.contains("Compiling 1 Kotlin test sources"),
+        "{stderr}"
+    );
+    assert_eq!(entries(), 5, "one new entry, the tests'");
 }
 
 #[test]

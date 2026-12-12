@@ -598,13 +598,35 @@ pub struct LanguageConfig {
     /// An extra test source root: `src/test/<lang>` unless set.
     pub test_dir: PathBuf,
     /// `kotlinc-args`, `scalac-args` or `groovyc-args`, appended verbatim
-    /// after jrs's own flags.
+    /// after jrs's own flags, for every compilation unit.
     pub compiler_args: Vec<String>,
+    /// `main-kotlinc-args` and its kin: appended after `compiler_args`, to
+    /// the main unit alone.
+    pub main_compiler_args: Vec<String>,
+    /// `test-kotlinc-args` and its kin: appended after `compiler_args`, to
+    /// the test unit and every suite's.
+    pub test_compiler_args: Vec<String>,
     /// `java` flags for the JVM the compiler runs in: heap and stack size.
     pub compiler_jvm_args: Vec<String>,
     /// Kotlin compiler plugins, by name (`serialization`, `spring`, …),
     /// resolved into the compiler's own graph.
     pub plugins: Vec<String>,
+}
+
+impl LanguageConfig {
+    /// The flags the compiler gets after jrs's own for one unit: the shared
+    /// `compiler_args`, then the main unit's or the tests' (`test` is also
+    /// true for a suite), so that where two flags disagree the later one is
+    /// the unit's.
+    #[must_use]
+    pub fn unit_args(&self, test: bool) -> Vec<String> {
+        let own = if test {
+            &self.test_compiler_args
+        } else {
+            &self.main_compiler_args
+        };
+        self.compiler_args.iter().chain(own).cloned().collect()
+    }
 }
 
 /// A built-in command a task may depend on.

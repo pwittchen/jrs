@@ -401,6 +401,8 @@ fn enable_language(
         source_dir: PathBuf::from(format!("src/main/{key}")),
         test_dir: PathBuf::from(format!("src/test/{key}")),
         compiler_args: Vec::new(),
+        main_compiler_args: Vec::new(),
+        test_compiler_args: Vec::new(),
         compiler_jvm_args: Vec::new(),
         plugins: Vec::new(),
     });

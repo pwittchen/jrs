@@ -303,6 +303,8 @@ manifest it may not understand. To pin jrs exactly, see
 [kotlin]
 version = "2.4.20"                    # the compiler, and the implied kotlin-stdlib
 kotlinc-args = ["-Xjsr305=strict"]    # optional, appended verbatim
+main-kotlinc-args = ["-Xexplicit-api=strict"]  # optional, for the main sources only
+test-kotlinc-args = ["-Werror"]       # optional, for the tests (and suites) only
 compiler-jvm-args = ["-Xmx2g"]        # optional, for the compiler's JVM
 plugins = ["serialization"]           # optional, Kotlin compiler plugins
 ```
@@ -314,7 +316,9 @@ A table turns the language on. See [Kotlin, Scala and Groovy](#kotlin-scala-and-
 | `version` | — | Required. The compiler, pinned: Kotlin 2.0+, Scala 2.13.9+ or 3.3+, Groovy 4.0+. |
 | `source-dir` | `src/main/<lang>` | Another main source root. |
 | `test-dir` | `src/test/<lang>` | Another test source root. |
-| `kotlinc-args` / `scalac-args` / `groovyc-args` | `[]` | Extra compiler flags, passed through verbatim. |
+| `kotlinc-args` / `scalac-args` / `groovyc-args` | `[]` | Extra compiler flags for every compilation, passed through verbatim. |
+| `main-kotlinc-args` / `main-scalac-args` / `main-groovyc-args` | `[]` | Flags for the main sources alone, after the shared ones. Kotlin's `-Xexplicit-api=strict` belongs here: in `kotlinc-args` it would fail the tests. |
+| `test-kotlinc-args` / `test-scalac-args` / `test-groovyc-args` | `[]` | Flags for the tests and every `[test.suites]` suite, after the shared ones. |
 | `compiler-jvm-args` | `[]` | Flags for the JVM the compiler runs in, such as `-Xmx2g` or `-Xss4m`. |
 | `plugins` | `[]` | Kotlin only: compiler plugins by name — `serialization`, `spring`, `jpa`, `allopen`, `noarg`, `power-assert`. |
 
@@ -1969,8 +1973,9 @@ versionless `org.jetbrains.kotlin:kotlin-*` dependency, such as
 rather than a BOM's.
 Kotlin compiler flags — Gradle's `freeCompilerArgs`, Maven's `<args>` —
 become `kotlinc-args` when they are literals, and so do the switches of
-`compilerOptions { }` (`javaParameters`, `allWarningsAsErrors`). The compiler
-plugins `[kotlin] plugins` knows — `kotlin("plugin.serialization")`,
+`compilerOptions { }` (`javaParameters`, `allWarningsAsErrors`). Gradle's
+`explicitApi` mode becomes `main-kotlinc-args`, the main sources being the
+only ones it checks. The compiler plugins `[kotlin] plugins` knows — `kotlin("plugin.serialization")`,
 `plugin.spring`, `plugin.jpa`, Maven's `<compilerPlugins>` — go there; kapt
 and a bare `allopen` or `noarg` are reported.
 

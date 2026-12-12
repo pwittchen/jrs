@@ -243,7 +243,7 @@ post-package = ["checksum"]
 | `resources.expand` | no | `[]` | Paths under `project.resource-dir` (`*`, `?`, `**` globs) whose `${name}` placeholders are expanded as they are copied (§7.3). |
 | `resources.properties` | no | `{}` | Names `${...}` may use besides `project.name` and `project.version`; values may use `{project.name}` and `{project.version}`. Needs `resources.expand`. |
 | `obfuscate.*` | no | — | The table turns obfuscation on (§9.8): `version` (required, exact — the ProGuard release), `keep` (class names whose names must survive), `proguard-args` (passed to ProGuard verbatim). Opt-in; `jrs package --obfuscate` runs it. |
-| `kotlin.*`, `scala.*`, `groovy.*` | no | — | The table turns the language on (§7.7): `version` (required, exact), `source-dir` / `test-dir` (`src/main/<lang>` / `src/test/<lang>`), `kotlinc-args` / `scalac-args` / `groovyc-args`, `compiler-jvm-args`, and for Kotlin `plugins` (compiler plugins by name, resolved into the compiler's graph). |
+| `kotlin.*`, `scala.*`, `groovy.*` | no | — | The table turns the language on (§7.7): `version` (required, exact), `source-dir` / `test-dir` (`src/main/<lang>` / `src/test/<lang>`), `kotlinc-args` / `scalac-args` / `groovyc-args`, `main-kotlinc-args` / `test-kotlinc-args` (and the `scalac` and `groovyc` ones: flags for the main unit or for the tests and suites, after the shared ones), `compiler-jvm-args`, and for Kotlin `plugins` (compiler plugins by name, resolved into the compiler's graph). |
 | `dependencies.*` | no | `{}` | Key is `group:artifact` or `group:artifact:classifier` (`{os-classifier}` in a classifier is the host's platform, §8.10); value is a version, or a table with `version` and optionally `classifier`, `exclusions` (`group:artifact` patterns, `*` allowed), and `compile-only` or `runtime-only`. A table without `version`, `{}` at its shortest, takes the version `[managed]` gives it (§8.9). A table with `path` instead is a local jar: the key is a name, the path is relative to the project root, and only `compile-only` / `runtime-only` go with it (§8.8). |
 | `dev-dependencies.*` | no | `{}` | Test classpath only; never packaged. Same forms, without `compile-only` or `runtime-only`. |
 | `managed.*` | no | `{}` | `group:artifact` → a version the artifact is held to wherever it turns up in the graph, or `{ version, bom = true }`, a BOM whose managed versions apply the same way (§8.9). |
@@ -1389,6 +1389,19 @@ Kotlin 2.0, Scala 2.13.9 or 3.3, or Groovy 4.0. `source-dir` and `test-dir`
 add a root (`src/main/<lang>` and `src/test/<lang>` by default);
 `kotlinc-args` / `scalac-args` / `groovyc-args` are appended verbatim, and
 `compiler-jvm-args` go to the compiler's JVM.
+
+**Flags for one unit.** `main-kotlinc-args` / `main-scalac-args` /
+`main-groovyc-args` are appended to the main unit's compiler alone, and
+`test-kotlinc-args` / `test-scalac-args` / `test-groovyc-args` to the test
+unit's and to every `[test.suites.<name>]` suite's, which has no flags of its
+own. A unit's flags are jrs's own, then the shared `*-args`, then its
+unit-specific ones, so where two disagree the later wins; neither key needs the
+shared one. They exist because Gradle's Kotlin options are per compilation:
+`explicitApi()` checks the main sources only, and `-Xexplicit-api=strict` in
+`kotlinc-args` would fail the tests. A unit's fingerprint and build-cache key
+hold the flags that unit was compiled with (§7.2, §7.8), so a flag for the tests
+never recompiles or re-keys the main classes, nor the other way round; neither
+key reaches `jrs.lock`.
 
 **Sources.** Every root of a unit — `project.source-dir` and each language's —
 is scanned for every extension (`.java`, `.kt`, `.scala`, `.groovy`), so a
@@ -2710,6 +2723,7 @@ What the builds already say about the other languages (§7.7) is translated too:
 | Maven | `scala-maven-plugin`, `gmavenplus-plugin` | `[scala]` / `[groovy]` |
 | both | an explicit `kotlin-stdlib` / `scala-library` / `groovy` dependency at the compiler's version | dropped from `[dependencies]`, since it is implied; reported as migrated |
 | Gradle | `freeCompilerArgs`, in `kotlin { compilerOptions { } }` or a `KotlinCompile` task's `kotlinOptions { }`, every argument a literal | `kotlinc-args`; a computed one is reported |
+| Gradle | `explicitApi()`, `explicitApiWarning()`, or `explicitApi = ExplicitApiMode.Strict` / `.Warning` in `kotlin { }` | `main-kotlinc-args` (`-Xexplicit-api=strict` or `=warning`), since Gradle's mode checks the main sources only |
 | Maven | `kotlin-maven-plugin` `<args>`, in its configuration or an execution's | `kotlinc-args`, each argument once |
 | both | compiler plugins (`allopen`, `spring`, `serialization`, `kapt`) | not migrated, each with its reason |
 

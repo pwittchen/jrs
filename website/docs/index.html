@@ -1117,6 +1117,8 @@ proguard-args = ["-dontwarn org.foo.**"]   # passed to ProGuard verbatim; option
 <pre data-lang="toml">[kotlin]
 version = "2.4.20"                    # the compiler, and the implied kotlin-stdlib
 kotlinc-args = ["-Xjsr305=strict"]    # optional, appended verbatim
+main-kotlinc-args = ["-Xexplicit-api=strict"]  # optional, for the main sources only
+test-kotlinc-args = ["-Werror"]       # optional, for the tests (and suites) only
 compiler-jvm-args = ["-Xmx2g"]        # optional, for the compiler's JVM
 plugins = ["serialization"]           # optional, Kotlin compiler plugins</pre>
 <table>
@@ -1125,7 +1127,9 @@ plugins = ["serialization"]           # optional, Kotlin compiler plugins</pre>
     <tr><td><code>version</code></td><td>required</td><td>The compiler, pinned exactly: Kotlin 2.0+, Scala 2.13.9+ or 3.3+, Groovy 4.0+.</td></tr>
     <tr><td><code>source-dir</code></td><td><code>src/main/&lt;lang&gt;</code></td><td>The language's main source root.</td></tr>
     <tr><td><code>test-dir</code></td><td><code>src/test/&lt;lang&gt;</code></td><td>The language's test source root.</td></tr>
-    <tr><td><code>kotlinc-args</code> / <code>scalac-args</code> / <code>groovyc-args</code></td><td><code>[]</code></td><td>Extra compiler flags, passed through verbatim.</td></tr>
+    <tr><td><code>kotlinc-args</code> / <code>scalac-args</code> / <code>groovyc-args</code></td><td><code>[]</code></td><td>Extra compiler flags for every compilation, passed through verbatim.</td></tr>
+    <tr><td><code>main-kotlinc-args</code> / <code>main-scalac-args</code> / <code>main-groovyc-args</code></td><td><code>[]</code></td><td>Flags for the main sources alone, after the shared ones. Kotlin's <code>-Xexplicit-api=strict</code> belongs here: in <code>kotlinc-args</code> it would fail the tests.</td></tr>
+    <tr><td><code>test-kotlinc-args</code> / <code>test-scalac-args</code> / <code>test-groovyc-args</code></td><td><code>[]</code></td><td>Flags for the tests and every <code>[test.suites]</code> suite, after the shared ones.</td></tr>
     <tr><td><code>compiler-jvm-args</code></td><td><code>[]</code></td><td>Flags for the JVM the compiler runs in, such as <code>-Xmx2g</code> or <code>-Xss4m</code>.</td></tr>
     <tr><td><code>plugins</code></td><td><code>[]</code></td><td>Kotlin only: compiler plugins by name — <code>serialization</code>, <code>spring</code>, <code>jpa</code>, <code>allopen</code>, <code>noarg</code>, <code>power-assert</code>.</td></tr>
   </tbody>
@@ -3535,6 +3539,7 @@ jrs migrate                # write jrs.toml; the original build file is untouche
     <tr><td class="wrap"><code>proguard-maven-plugin</code>, <code>com.guardsquare.proguard</code></td><td class="wrap"><code>[obfuscate]</code></td></tr>
     <tr><td class="wrap">Kotlin plugin, <code>id 'scala'</code>, <code>id 'groovy'</code>, <code>kotlin-</code> / <code>scala-maven-plugin</code>, <code>gmavenplus-plugin</code></td><td class="wrap"><code>[kotlin]</code>, <code>[scala]</code>, <code>[groovy]</code></td></tr>
     <tr><td class="wrap"><code>freeCompilerArgs</code>, <code>compilerOptions { javaParameters = true }</code>, Maven's Kotlin <code>&lt;args&gt;</code></td><td class="wrap"><code>kotlinc-args</code>, when literals</td></tr>
+    <tr><td class="wrap"><code>explicitApi()</code>, <code>explicitApiWarning()</code></td><td class="wrap"><code>main-kotlinc-args</code> (it checks the main sources only)</td></tr>
     <tr><td class="wrap"><code>kotlin("plugin.serialization")</code>, <code>plugin.spring</code>, <code>plugin.jpa</code>, Maven's <code>&lt;compilerPlugins&gt;</code></td><td class="wrap"><code>[kotlin] plugins</code></td></tr>
     <tr><td class="wrap">Version catalog <code>libs.bundles.&lt;name&gt;</code>, <code>alias(libs.plugins.&lt;name&gt;)</code></td><td class="wrap">The bundle's libraries; the plugin at the catalog's version</td></tr>
     <tr><td class="wrap"><code>resolutionStrategy { force(…) }</code></td><td class="wrap"><code>[managed]</code></td></tr>

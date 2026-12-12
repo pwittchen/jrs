@@ -33,7 +33,10 @@ object JrsManifestSchema {
     val HOOKS = listOf("pre-compile", "post-compile", "pre-test", "post-test", "post-package", "pre-run")
 
     private fun languageKeys(compiler: String, kotlin: Boolean = false) =
-        listOf("version", "source-dir", "test-dir", "$compiler-args", "compiler-jvm-args") +
+        listOf(
+            "version", "source-dir", "test-dir", "$compiler-args", "main-$compiler-args", "test-$compiler-args",
+            "compiler-jvm-args",
+        ) +
             if (kotlin) listOf("plugins") else emptyList()
 
     /** The keys a table may hold, or null when its keys are free-form or not checked. */

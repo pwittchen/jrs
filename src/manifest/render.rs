@@ -100,13 +100,14 @@ impl Manifest {
                     let _ = writeln!(s, "{name} = {}", quote(&value));
                 }
             }
-            if !config.compiler_args.is_empty() {
-                let _ = writeln!(
-                    s,
-                    "{} = {}",
-                    config.language.args_key(),
-                    quote_list(&config.compiler_args)
-                );
+            for (name, args) in [
+                (config.language.args_key(), &config.compiler_args),
+                (config.language.main_args_key(), &config.main_compiler_args),
+                (config.language.test_args_key(), &config.test_compiler_args),
+            ] {
+                if !args.is_empty() {
+                    let _ = writeln!(s, "{name} = {}", quote_list(args));
+                }
             }
             if !config.compiler_jvm_args.is_empty() {
                 let _ = writeln!(
