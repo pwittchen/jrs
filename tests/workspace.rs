@@ -434,8 +434,8 @@ fn cycles_through_runtime_and_test_edges_build() {
 fn a_program_with_a_workspace_sized_classpath_runs() {
     let _toolchain = require_jdk!();
     let scratch = Scratch::new("ws-long-classpath");
-    // A few hundred source-less members, each contributing a classpath entry.
-    let count = 420;
+    // Enough members that even the shortest temp path puts `-cp` past the limit.
+    let count = 600;
     let mut listed = vec!["\"app\"".to_string()];
     let mut deps = String::new();
     for i in 0..count {
@@ -470,6 +470,10 @@ fn a_program_with_a_workspace_sized_classpath_runs() {
     let (code, out, err) = jrs(&scratch, &scratch.join("ws"), &["run"]);
     assert_eq!(code, 0, "{err}");
     assert_eq!(out.trim(), "hello");
+    assert!(
+        scratch.join("ws/app/target/.jrs/run.args").is_file(),
+        "the arguments went through the argfile, not the command line"
+    );
 }
 
 #[test]
