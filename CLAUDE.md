@@ -44,7 +44,7 @@ runs exactly those four on Linux, macOS and Windows (`fmt` on Linux only), plus
 the network tests on Linux. Changes that only touch `*.md`, `specs/`, `LICENSE` or `website/` are
 excluded via `paths-ignore` — they cannot break the build, so they do not run it;
 neither do changes under `plugins/`. A branch push whose last commit message
-contains `#no-deploy` runs no job in `rust.yml`, `intellij.yml` or `website.yml`;
+contains `#no-deploy` runs no job in `rust.yml` or `intellij.yml`;
 a tag push ignores the marker. `.github/workflows/intellij.yml` tests and
 builds the IntelliJ plugin with Gradle on changes to it or to a `jrs.toml` under
 `examples/` or `tests/fixtures`, and `rust.yml` calls it on a release. A `v*` tag
@@ -71,13 +71,11 @@ it, `website/install.sh`, `packaging/manifests.sh` and the `jrsw` scripts
 `REPORT.md` in the job summary; nothing calls it, so no release waits on a
 third party's repository.
 
-`.github/workflows/website.yml` builds `website/` with Bun and rsyncs it to
-`getjrs.dev` on the mikr.us VPS (the `VPS_*` repository secrets) on pushes to
-`master` that touch `website/` or `logo.png`. `rust.yml` also calls it after
-`release`, with the version commit and `secrets: inherit`, since that commit is
-pushed with the workflow token and triggers nothing itself — so the site's
-version stays current. The site also serves `website/install.sh` as
-`getjrs.dev/install.sh`, the `curl | sh` installer for the release binaries; it
+`website/` is the source of the website, built with Bun; no workflow builds or
+publishes it. `website/install.sh` is the `curl | sh`
+installer for the release binaries, downloaded from GitHub
+(`raw.githubusercontent.com/pwittchen/jrs/master/website/install.sh`), so don't
+move or rename it; it
 fetches `releases/latest/download/jrs-<target>.tar.gz` and `SHA256SUMS`, so the
 asset names in `dist` must stay unversioned. `website/docs/index.html` is the
 user documentation at `getjrs.dev/docs/`, written from `DOCS.md` and the

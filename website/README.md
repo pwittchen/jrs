@@ -13,12 +13,9 @@ bun run preview    # build, then serve dist/ on http://localhost:4173
 `dist/` is self-contained, with relative links, so it can be served from any
 static host and from any path.
 
-It is published to [getjrs.dev](https://getjrs.dev), a static site on the
-mikr.us VPS, by `.github/workflows/website.yml`, which rsyncs `dist/` into the
-site's directory there: on every
-push to `master` that touches `website/` or `logo.png`, and after each release,
-when `rust.yml` calls it with the version commit so the header shows the new
-version. It can also be run by hand from the Actions tab.
+No workflow publishes it: build it and copy `dist/` to where it is served.
+The version in the header is the one in `Cargo.toml` at build time, so a new
+release shows up only after a rebuild.
 
 - `index.html` is the landing page and a build entry point. Bun follows its
   links to `src/style.css`, `src/main.ts`, the contact section's `avatar.jpg`

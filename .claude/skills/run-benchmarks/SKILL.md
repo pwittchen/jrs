@@ -211,7 +211,7 @@ appears:
 A chart's `data-project`/`data-scenario` must name a row that exists.
 
 Then check it builds: `cd website && bun run build`. Remove nothing else
-the build writes; `website/dist/` is what the deploy uses.
+the build writes; `website/dist/` is what gets published.
 
 ## 7. Report
 

@@ -13,8 +13,7 @@ locally. The job ends at `git commit` and a summary.
 CI is `.github/workflows/rust.yml` (job `build` on Ubuntu, macOS and Windows:
 `cargo fmt --check` on Linux only, `cargo clippy --all-targets -- -D warnings`,
 `cargo build`, `cargo test`, and the network tests on Linux only; then the
-release jobs `bump`, `dist`, `release`, `website` on `v*` tags) and
-`.github/workflows/website.yml` (Bun build of `website/`, Pages deploy).
+release jobs `bump`, `dist`, `release` on `v*` tags).
 
 ## Hard rules
 
@@ -135,8 +134,7 @@ Classify each failure before touching code:
 | Test failure, one platform | fails on Windows only, or Linux only | Look for what differs: `\` vs `/` separators, `;` vs `:` classpath separators, `.exe`, drive letters, `%LOCALAPPDATA%`, CRLF line endings, case-insensitive file systems, file locking on Windows (a file still open when it is renamed or deleted), path length, sort order of paths. |
 | Network tests | `Run the network tests` failed | Tell apart a real regression from Maven Central being down or slow (timeouts, 5xx, TLS/connection errors). |
 | Infrastructure | runner lost, action download failed, `setup-java` failed, cache service errors, GitHub outage, timeouts with no test output | Not a code problem. |
-| Release pipeline | `bump`/`dist`/`release`/`website` failed on a tag | Often a tag not at the tip of `master`, or a target/toolchain problem; read the step and decide if it is code at all. |
-| Website | `website.yml` failed at `bun install`/`bun run build` | Fix under `website/`; `--frozen-lockfile` fails when `bun.lock` is out of date. |
+| Release pipeline | `bump`/`dist`/`release` failed on a tag | Often a tag not at the tip of `master`, or a target/toolchain problem; read the step and decide if it is code at all. |
 
 Find the cause, not just the line that failed: read the failing test, the code
 under test, and `git log -p <last-green-sha>..<headSha> -- <paths>` for the

@@ -4,13 +4,13 @@ on:
   # Documentation-only (any Markdown file, anything under specs/), website-only
   # and plugin-only changes cannot break the build, so they do not run it;
   # specs/corpus/corpus.toml is read only by the on-demand corpus and the
-  # local comparison bench, never by the checks here. website.yml publishes the
-  # site and intellij.yml builds the IntelliJ plugin. Path filters are not
+  # local comparison bench, never by the checks here. intellij.yml
+  # builds the IntelliJ plugin. Path filters are not
   # evaluated for tag pushes, so a version tag always runs the full pipeline
   # and then publishes a release (see `dist`).
   #
   # A branch push whose last commit message contains `#no-deploy` runs no job
-  # here, nor in intellij.yml or website.yml. A tag push ignores the marker:
+  # here, nor in intellij.yml. A tag push ignores the marker:
   # tagging is the explicit request for a release.
   push:
     branches: [ "master" ]
@@ -400,18 +400,3 @@ jobs:
       env:
         GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
       run: gh workflow run update-formulae.yml --repo pwittchen/homebrew-tap --ref master -f formula=jrs -f version="${GITHUB_REF_NAME#v}"
-
-  # The website shows the crate version, and the version commit pushed by
-  # `bump` triggers no workflow of its own, so the site is republished from it
-  # here, once the release it links to exists. A called workflow sees no
-  # secrets unless they are passed on, and it needs the VPS ones to deploy.
-  website:
-    needs: [ bump, release ]
-
-    permissions:
-      contents: read
-
-    uses: ./.github/workflows/website.yml
-    with:
-      ref: ${{ needs.bump.outputs.sha }}
-    secrets: inherit
