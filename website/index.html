@@ -9,34 +9,34 @@
       content="jrs builds, tests, runs and packages a Java, Kotlin, Scala or Groovy project from one jrs.toml manifest, resolving dependencies from Maven Central."
     />
     <meta name="theme-color" content="#16110d" />
-    <link rel="canonical" href="https://getjrs.dev/" />
+    <link rel="canonical" href="https://wittchen.io/p/jrs/" />
     <link rel="apple-touch-icon" href="../logo.png" />
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="jrs" />
     <meta property="og:title" content="jrs, a simple, fast JVM build system written in Rust" />
     <meta property="og:description" content="jrs builds, tests, runs and packages a Java, Kotlin, Scala or Groovy project from one jrs.toml manifest, resolving dependencies from Maven Central." />
-    <meta property="og:url" content="https://getjrs.dev/" />
-    <meta property="og:image" content="https://getjrs.dev/og.png" />
+    <meta property="og:url" content="https://wittchen.io/p/jrs/" />
+    <meta property="og:image" content="https://wittchen.io/p/jrs/og.png" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
     <meta property="og:image:alt" content="jrs: a JVM build system, written in Rust" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="jrs, a simple, fast JVM build system written in Rust" />
     <meta name="twitter:description" content="jrs builds, tests, runs and packages a Java, Kotlin, Scala or Groovy project from one jrs.toml manifest, resolving dependencies from Maven Central." />
-    <meta name="twitter:image" content="https://getjrs.dev/og.png" />
+    <meta name="twitter:image" content="https://wittchen.io/p/jrs/og.png" />
     <script type="application/ld+json">
       {
         "@context": "https://schema.org",
         "@type": "SoftwareApplication",
         "name": "jrs",
-        "url": "https://getjrs.dev/",
+        "url": "https://wittchen.io/p/jrs/",
         "description": "A simple, fast JVM build system written in Rust: builds, tests, runs and packages a Java, Kotlin, Scala or Groovy project from one jrs.toml manifest, resolving dependencies from Maven Central.",
         "applicationCategory": "DeveloperApplication",
         "operatingSystem": "Linux, macOS, Windows",
         "downloadUrl": "https://github.com/pwittchen/jrs/releases/latest",
         "codeRepository": "https://github.com/pwittchen/jrs",
         "license": "https://www.apache.org/licenses/LICENSE-2.0",
-        "image": "https://getjrs.dev/og.png",
+        "image": "https://wittchen.io/p/jrs/og.png",
         "author": { "@type": "Person", "name": "Piotr Wittchen", "url": "https://github.com/pwittchen" },
         "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
       }
@@ -65,7 +65,7 @@
         </div>
         <div class="cta">
           <div class="cta-main">
-            <a class="button primary" href="#install" data-fast-goal="install_click_home">
+            <a class="button primary" href="#install">
               <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M5 21h14" /></svg>
               Install jrs
             </a>
@@ -286,7 +286,7 @@ version = "2.4.20"
         <div class="panel" role="tabpanel" id="panel-macos" aria-labelledby="tab-macos">
           <div class="shell">
             <pre><code>curl -fsSL https://raw.githubusercontent.com/pwittchen/jrs/master/website/install.sh | sh</code></pre>
-            <button class="copy" type="button" data-fast-goal="copy_install_macos">Copy</button>
+            <button class="copy" type="button">Copy</button>
           </div>
           <p class="note">Picks the Apple Silicon or Intel build and installs it into <code>~/.local/bin</code>. Add <code>-s -- --to &lt;dir&gt;</code> after <code>sh</code> to install elsewhere.</p>
         </div>
@@ -294,7 +294,7 @@ version = "2.4.20"
         <div class="panel" role="tabpanel" id="panel-linux" aria-labelledby="tab-linux" hidden>
           <div class="shell">
             <pre><code>curl -fsSL https://raw.githubusercontent.com/pwittchen/jrs/master/website/install.sh | sh</code></pre>
-            <button class="copy" type="button" data-fast-goal="copy_install_linux">Copy</button>
+            <button class="copy" type="button">Copy</button>
           </div>
           <p class="note">Picks the x86_64 or ARM64 build and installs it into <code>~/.local/bin</code>. The binaries are static and run on any distribution.</p>
         </div>
@@ -303,7 +303,7 @@ version = "2.4.20"
           <div class="shell">
             <pre><code>curl.exe -fsSLO https://github.com/pwittchen/jrs/releases/latest/download/jrs-x86_64-pc-windows-msvc.zip
 tar -xf jrs-x86_64-pc-windows-msvc.zip jrs.exe</code></pre>
-            <button class="copy" type="button" data-fast-goal="copy_install_windows">Copy</button>
+            <button class="copy" type="button">Copy</button>
           </div>
           <p class="note">Run in PowerShell, then move <code>jrs.exe</code> to a directory on your <code>PATH</code>. On ARM64, download <code>jrs-aarch64-pc-windows-msvc.zip</code> instead.</p>
         </div>
@@ -311,7 +311,7 @@ tar -xf jrs-x86_64-pc-windows-msvc.zip jrs.exe</code></pre>
         <div class="panel" role="tabpanel" id="panel-homebrew" aria-labelledby="tab-homebrew" hidden>
           <div class="shell">
             <pre><code>brew install pwittchen/tap/jrs</code></pre>
-            <button class="copy" type="button" data-fast-goal="copy_install_homebrew">Copy</button>
+            <button class="copy" type="button">Copy</button>
           </div>
           <p class="note">On macOS or Linux, from the <a href="https://github.com/pwittchen/homebrew-tap">pwittchen/tap</a> tap: the same prebuilt binaries, plus the shell completions. <code>brew upgrade jrs</code> takes the next release.</p>
         </div>
@@ -319,7 +319,7 @@ tar -xf jrs-x86_64-pc-windows-msvc.zip jrs.exe</code></pre>
         <div class="panel" role="tabpanel" id="panel-cargo" aria-labelledby="tab-cargo" hidden>
           <div class="shell">
             <pre><code>cargo install --git https://github.com/pwittchen/jrs.git</code></pre>
-            <button class="copy" type="button" data-fast-goal="copy_install_cargo">Copy</button>
+            <button class="copy" type="button">Copy</button>
           </div>
           <p class="note">On any platform with a Rust toolchain that supports edition 2024: builds the latest <code>master</code> and puts the binary in <code>~/.cargo/bin</code>. To build a release instead, add <code style="white-space: nowrap">--tag v&lt;version&gt;</code>.</p>
         </div>
@@ -329,7 +329,7 @@ tar -xf jrs-x86_64-pc-windows-msvc.zip jrs.exe</code></pre>
             <pre><code>git clone https://github.com/pwittchen/jrs.git
 cd jrs
 cargo install --path .</code></pre>
-            <button class="copy" type="button" data-fast-goal="copy_install_source">Copy</button>
+            <button class="copy" type="button">Copy</button>
           </div>
           <p class="note">Needs a Rust toolchain with edition 2024 support. The binary lands in <code>~/.cargo/bin</code>.</p>
         </div>
@@ -408,7 +408,7 @@ source &lt;(jrs completions zsh)    <span class="c"># zsh: in ~/.zshrc, after co
 - uses: pwittchen/setup-jrs@v1
   with: { cache: true }
 - run: jrs test</code></pre>
-          <button class="copy" type="button" data-fast-goal="copy_setup_jrs">Copy</button>
+          <button class="copy" type="button">Copy</button>
         </div>
         <p class="note">
           It is on the

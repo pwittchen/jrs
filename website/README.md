@@ -21,7 +21,7 @@ release shows up only after a rebuild.
   links to `src/style.css`, `src/main.ts`, the contact section's `avatar.jpg`
   and the repository's own `../logo.png`, and writes them to `dist/` with
   hashed names.
-- `docs/index.html` is the documentation, served at `getjrs.dev/docs/`, and the
+- `docs/index.html` is the documentation, served at `wittchen.io/p/jrs/docs/`, and the
   second entry point. Its content is plain HTML: a `<div class="group">` per
   sidebar group, a `<section id>` per page, an `<h3>` per topic.
   `src/docs.ts` derives the sidebar, the search index, the heading anchors and
@@ -33,14 +33,14 @@ release shows up only after a rebuild.
   colouring and the copy buttons. A `<pre data-lang="toml">` is coloured as
   TOML, `plain` not at all, anything else by its `#` comments; in the docs a
   `data-file` attribute gives the block a caption.
-- `why/index.html` is the "Why jrs" page, served at `getjrs.dev/why/`, and
+- `why/index.html` is the "Why jrs" page, served at `wittchen.io/p/jrs/why/`, and
   the third entry point: what jrs gives a project by default, who it fits and
   when to stay with Maven or Gradle. `src/why.css` imports `style.css` for the
   same reason `docs.css` does, and `src/why.ts` wires up only the shared
   chrome. Its claims follow `specs/ROADMAP_ARCHIVE.md`'s "Where jrs is aimed"; keep the two
   in step.
 - `benchmarks/index.html` is the benchmarks page, served at
-  `getjrs.dev/benchmarks/`, and the fourth entry point: jrs against Maven and
+  `wittchen.io/p/jrs/benchmarks/`, and the fourth entry point: jrs against Maven and
   Gradle, the headline numbers, the bars and every result table. The numbers
   live once, in `RESULTS` in `src/benchmarks.ts`, which draws the bars and the
   tables from them; they are `specs/BENCHMARKS_SUMMARY.md`'s, so keep the two in
