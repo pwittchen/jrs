@@ -1,9 +1,9 @@
 <idea-plugin>
     <id>dev.getjrs.jrs</id>
     <name>jrs</name>
-    <vendor url="https://getjrs.dev">jrs</vendor>
+    <vendor url="https://wittchen.io/p/jrs/">jrs</vendor>
     <description><![CDATA[
-    Support for <a href="https://getjrs.dev">jrs</a>, the Java build system driven by one <code>jrs.toml</code>.
+    Support for <a href="https://wittchen.io/p/jrs/">jrs</a>, the Java build system driven by one <code>jrs.toml</code>.
     <ul>
       <li>Imports a jrs project from <code>jrs metadata</code>: source and resource roots, output directories,
           the JDK, the language level and one library per classpath entry, with its sources when cached.</li>

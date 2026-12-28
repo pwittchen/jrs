@@ -1,6 +1,6 @@
 # jrs plugin for IntelliJ IDEA
 
-IntelliJ IDEA support for [jrs](https://getjrs.dev): it imports a jrs project
+IntelliJ IDEA support for [jrs](https://wittchen.io/p/jrs/): it imports a jrs project
 the way the IDE imports a Maven or Gradle one, builds and runs it through
 `jrs`, and knows its `jrs.toml`. It is the plan in ROADMAP_ARCHIVE §4.
 

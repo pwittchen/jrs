@@ -3,7 +3,7 @@
 The full reference for jrs: installation, the `jrs.toml` manifest, every
 command, and how dependencies, tests, other JVM languages, tasks and migration
 work. For an overview, see the [README](README.md); the same documentation is
-published at [getjrs.dev/docs](https://getjrs.dev/docs/).
+published at [wittchen.io/p/jrs/docs](https://wittchen.io/p/jrs/docs/).
 
 ## Contents
 
@@ -1788,7 +1788,7 @@ without touching the network, and `jrs metadata` adds the classpaths. Its
 A project can paste this into its own `AGENTS.md`:
 
 ```markdown
-This project builds with jrs (https://getjrs.dev/docs/).
+This project builds with jrs (https://wittchen.io/p/jrs/docs/).
 
 - Build: `jrs build`. Test: `jrs test`; `jrs test --all` runs every class, since
   `jrs test` alone runs only what a change reaches. Run: `jrs run -- <args>`.

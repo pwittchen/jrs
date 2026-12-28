@@ -6,7 +6,7 @@
 
 <p align="center">A simple, fast JVM build system, written in Rust.</p>
 
-<p align="center"><a href="https://getjrs.dev"><strong>getjrs.dev</strong></a></p>
+<p align="center"><a href="https://wittchen.io/p/jrs/"><strong>wittchen.io/p/jrs</strong></a></p>
 
 <p align="center">
   <a href="https://github.com/pwittchen/jrs/actions/workflows/rust.yml"><img src="https://github.com/pwittchen/jrs/actions/workflows/rust.yml/badge.svg" alt="Rust"></a>
@@ -54,7 +54,7 @@ It fits services in one module or a few (Spring Boot, Ktor), command-line
 tools, teams for whom the JVM is not their main language, and builds with
 supply-chain requirements. It does not fit library publishing, Android or
 builds whose modules configure each other in code. The longer case, and where jrs is not the right choice, is at
-[getjrs.dev/why](https://getjrs.dev/why/).
+[wittchen.io/p/jrs/why](https://wittchen.io/p/jrs/why/).
 
 ## Features
 
@@ -180,7 +180,7 @@ to build, install and use it.
 
 - [DOCS.md](DOCS.md) — the full reference: the manifest, every command, tests,
   tasks, JVM languages, configuration and migration; also on the web at
-  [getjrs.dev/docs](https://getjrs.dev/docs/)
+  [wittchen.io/p/jrs/docs](https://wittchen.io/p/jrs/docs/)
 - [ARCH.md](ARCH.md) — how the code is put together
 - [SPEC.md](SPEC.md) — the design behind it
 - [ROADMAP.md](ROADMAP.md) — known gaps and what comes next

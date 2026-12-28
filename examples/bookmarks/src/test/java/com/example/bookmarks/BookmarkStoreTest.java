@@ -27,7 +27,7 @@ class BookmarkStoreTest {
     void an_added_bookmark_is_found_by_its_id() {
         BookmarkStore store = store(10);
 
-        Bookmark added = store.add("https://getjrs.dev", "jrs").orElseThrow();
+        Bookmark added = store.add("https://wittchen.io/p/jrs/", "jrs").orElseThrow();
 
         assertThat(store.find(added.id())).contains(added);
         assertThat(store.find(added.id() + 1)).isEmpty();

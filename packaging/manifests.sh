@@ -22,7 +22,7 @@ out="$3"
 
 REPO="pwittchen/jrs"
 DOWNLOAD="https://github.com/$REPO/releases/download/v$version"
-HOMEPAGE="https://getjrs.dev"
+HOMEPAGE="https://wittchen.io/p/jrs/"
 
 # The checksum SHA256SUMS lists for an asset.
 sha() {

@@ -27,7 +27,7 @@ idea (Mill, bld, JeKa, Amper, jbang, mvnd, Declarative Gradle). What sets it
 apart is a set of defaults the incumbents can only reach by configuration, or
 not at all: a native binary with no daemon, a lockfile with a checksum for
 every jar, byte-identical jars, and a build that runs no code of the
-project's own inside the tool. The [Why jrs](https://getjrs.dev/why/) page and
+project's own inside the tool. The [Why jrs](https://wittchen.io/p/jrs/why/) page and
 the README's "Why jrs" section make that case; this section is the plan for
 backing it with evidence and for aiming the work at the people it fits.
 
