@@ -58,7 +58,7 @@ version. It can also be run by hand from the Actions tab.
   there belongs under `.hero` or another landing selector.
 - The docs follow the repository's `DOCS.md` and `specs/`. A change to
   jrs's behaviour, a flag or a manifest key belongs in them too.
-- `install.sh` is the installer behind `curl -fsSL https://getjrs.dev/install.sh | sh`.
+- `install.sh` is the installer behind `curl -fsSL https://raw.githubusercontent.com/pwittchen/jrs/master/website/install.sh | sh`.
   Bun does not bundle it; the build copies it into `dist/` as is, so
   `bun run preview` serves it and `bun run dev` does not. It downloads
   `jrs-<target>.tar.gz` and `SHA256SUMS` from the GitHub release, so it breaks

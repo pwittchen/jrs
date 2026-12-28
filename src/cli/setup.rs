@@ -121,7 +121,7 @@ pub(super) fn self_command(cli: &Cli, ui: &Ui, action: &SelfCommand) -> Result<i
     let target = selfupdate::target().ok_or_else(|| {
         JrsError::usage(format!(
             "no jrs release is built for {} on {}; build it from source, see \
-             https://getjrs.dev/#install",
+             https://github.com/pwittchen/jrs/blob/master/DOCS.md#installation",
             std::env::consts::OS,
             std::env::consts::ARCH
         ))

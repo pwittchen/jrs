@@ -285,7 +285,7 @@ version = "2.4.20"
 
         <div class="panel" role="tabpanel" id="panel-macos" aria-labelledby="tab-macos">
           <div class="shell">
-            <pre><code>curl -fsSL https://getjrs.dev/install.sh | sh</code></pre>
+            <pre><code>curl -fsSL https://raw.githubusercontent.com/pwittchen/jrs/master/website/install.sh | sh</code></pre>
             <button class="copy" type="button" data-fast-goal="copy_install_macos">Copy</button>
           </div>
           <p class="note">Picks the Apple Silicon or Intel build and installs it into <code>~/.local/bin</code>. Add <code>-s -- --to &lt;dir&gt;</code> after <code>sh</code> to install elsewhere.</p>
@@ -293,7 +293,7 @@ version = "2.4.20"
 
         <div class="panel" role="tabpanel" id="panel-linux" aria-labelledby="tab-linux" hidden>
           <div class="shell">
-            <pre><code>curl -fsSL https://getjrs.dev/install.sh | sh</code></pre>
+            <pre><code>curl -fsSL https://raw.githubusercontent.com/pwittchen/jrs/master/website/install.sh | sh</code></pre>
             <button class="copy" type="button" data-fast-goal="copy_install_linux">Copy</button>
           </div>
           <p class="note">Picks the x86_64 or ARM64 build and installs it into <code>~/.local/bin</code>. The binaries are static and run on any distribution.</p>
@@ -334,7 +334,7 @@ cargo install --path .</code></pre>
           <p class="note">Needs a Rust toolchain with edition 2024 support. The binary lands in <code>~/.cargo/bin</code>.</p>
         </div>
 
-        <p class="note">Each <a href="https://github.com/pwittchen/jrs/releases">release</a> also ships a <code>SHA256SUMS</code> file for verifying the downloads, which <a href="install.sh">the install script</a> checks for you. From then on, <code>jrs self check</code> tells you whether a newer release is out and <code>jrs self update</code> installs it in place, checksum verified.</p>
+        <p class="note">Each <a href="https://github.com/pwittchen/jrs/releases">release</a> also ships a <code>SHA256SUMS</code> file for verifying the downloads, which <a href="https://raw.githubusercontent.com/pwittchen/jrs/master/website/install.sh">the install script</a> checks for you. From then on, <code>jrs self check</code> tells you whether a newer release is out and <code>jrs self update</code> installs it in place, checksum verified.</p>
 
         <h3>Then</h3>
         <div class="shell">

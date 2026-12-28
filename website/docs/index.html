@@ -195,14 +195,14 @@
 </ul>
 
 <h3>Install script (macOS and Linux)</h3>
-<pre>curl -fsSL https://getjrs.dev/install.sh | sh</pre>
+<pre>curl -fsSL https://raw.githubusercontent.com/pwittchen/jrs/master/website/install.sh | sh</pre>
 <p>
   The script picks the build for your OS and CPU, checks it against the release's
   <code>SHA256SUMS</code>, and installs <code>jrs</code> into <code>~/.local/bin</code>, which must
   be on your <code>PATH</code>. To install a particular release, or into another directory, pass
   options after <code>sh -s --</code>:
 </p>
-<pre>curl -fsSL https://getjrs.dev/install.sh | sh -s -- --version 0.5.0 --to ~/bin</pre>
+<pre>curl -fsSL https://raw.githubusercontent.com/pwittchen/jrs/master/website/install.sh | sh -s -- --version 0.5.0 --to ~/bin</pre>
 <p>
   The same two settings can come from the environment as <code>JRS_INSTALL_VERSION</code> and
   <code>JRS_INSTALL_DIR</code>. The script is
@@ -215,7 +215,7 @@
   <code>jrs.toml</code>, by the same rules as the <a href="#installation-in-github-actions">action's
   <code>version: manifest</code></a>:
 </p>
-<pre>curl -fsSL https://getjrs.dev/install.sh | sh -s -- --version-from jrs.toml</pre>
+<pre>curl -fsSL https://raw.githubusercontent.com/pwittchen/jrs/master/website/install.sh | sh -s -- --version-from jrs.toml</pre>
 
 <h3>Homebrew (macOS and Linux)</h3>
 <pre>brew install pwittchen/tap/jrs</pre>
@@ -3354,7 +3354,7 @@ jobs:
   with the script and cache <code>~/.cache/jrs</code> yourself:
 </p>
 <pre data-lang="plain">      - run: |
-          curl -fsSL https://getjrs.dev/install.sh | sh
+          curl -fsSL https://raw.githubusercontent.com/pwittchen/jrs/master/website/install.sh | sh
           echo "$HOME/.local/bin" &gt;&gt; "$GITHUB_PATH"</pre>
 </section>
 

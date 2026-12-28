@@ -85,7 +85,7 @@ jrs needs a JDK 17 or newer on `PATH`, or pointed at by `JAVA_HOME`. On macOS
 or Linux:
 
 ```
-curl -fsSL https://getjrs.dev/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/pwittchen/jrs/master/website/install.sh | sh
 ```
 
 or with Homebrew:

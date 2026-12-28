@@ -1,19 +1,19 @@
 #!/bin/sh
 # Installs a prebuilt jrs binary from the GitHub releases:
 #
-#   curl -fsSL https://getjrs.dev/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/pwittchen/jrs/master/website/install.sh | sh
 #
 # It picks the build for this machine, verifies it against the release's
 # SHA256SUMS and puts `jrs` in ~/.local/bin. Options go after `sh -s --`:
 #
-#   curl -fsSL https://getjrs.dev/install.sh | sh -s -- --version 0.5.0 --to /usr/local/bin
+#   curl -fsSL https://raw.githubusercontent.com/pwittchen/jrs/master/website/install.sh | sh -s -- --version 0.5.0 --to /usr/local/bin
 #
 # or, to install the release a project's `project.jrs-version` asks for:
 #
-#   curl -fsSL https://getjrs.dev/install.sh | sh -s -- --version-from jrs.toml
+#   curl -fsSL https://raw.githubusercontent.com/pwittchen/jrs/master/website/install.sh | sh -s -- --version-from jrs.toml
 #
 # or come from the environment as JRS_INSTALL_VERSION and JRS_INSTALL_DIR.
-# macOS and Linux only; Windows instructions are at https://getjrs.dev/#install.
+# macOS and Linux only; Windows instructions are at https://github.com/pwittchen/jrs/blob/master/DOCS.md#installation.
 #
 # Everything happens inside main(), called on the last line, so a download cut
 # off halfway runs nothing.
@@ -177,14 +177,14 @@ detect_target() {
             case "$arch" in
                 x86_64 | amd64) echo x86_64-unknown-linux-musl ;;
                 aarch64 | arm64) echo aarch64-unknown-linux-musl ;;
-                *) die "there is no prebuilt jrs for Linux on $arch; build it from source, see https://getjrs.dev/#install" ;;
+                *) die "there is no prebuilt jrs for Linux on $arch; build it from source, see https://github.com/pwittchen/jrs/blob/master/DOCS.md#installation" ;;
             esac
             ;;
         MINGW* | MSYS* | CYGWIN* | Windows_NT)
-            die "this script installs jrs on macOS and Linux; for Windows, see https://getjrs.dev/#install"
+            die "this script installs jrs on macOS and Linux; for Windows, see https://github.com/pwittchen/jrs/blob/master/DOCS.md#installation"
             ;;
         *)
-            die "there is no prebuilt jrs for $os; build it from source, see https://getjrs.dev/#install"
+            die "there is no prebuilt jrs for $os; build it from source, see https://github.com/pwittchen/jrs/blob/master/DOCS.md#installation"
             ;;
     esac
 }

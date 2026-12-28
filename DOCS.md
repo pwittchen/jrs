@@ -36,7 +36,7 @@ published at [getjrs.dev/docs](https://getjrs.dev/docs/).
 On macOS or Linux:
 
 ```
-curl -fsSL https://getjrs.dev/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/pwittchen/jrs/master/website/install.sh | sh
 ```
 
 The script picks the build for the machine, checks it against the release's
@@ -45,7 +45,7 @@ The script picks the build for the machine, checks it against the release's
 after `sh -s --`:
 
 ```
-curl -fsSL https://getjrs.dev/install.sh | sh -s -- --version 0.5.0 --to ~/bin
+curl -fsSL https://raw.githubusercontent.com/pwittchen/jrs/master/website/install.sh | sh -s -- --version 0.5.0 --to ~/bin
 ```
 
 or come from the environment as `JRS_INSTALL_VERSION` and `JRS_INSTALL_DIR`. The
@@ -135,7 +135,7 @@ The older form, `uses: pwittchen/jrs/setup-jrs@<tag>`
 ([`setup-jrs/action.yml`](setup-jrs/action.yml) in this repository), still
 works: it installs the release it is used at, and has no `cache` input.
 
-The installer takes the same choice: `curl -fsSL https://getjrs.dev/install.sh
+The installer takes the same choice: `curl -fsSL https://raw.githubusercontent.com/pwittchen/jrs/master/website/install.sh
 | sh -s -- --version-from jrs.toml`.
 
 ### From source
