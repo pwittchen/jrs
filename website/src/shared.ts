@@ -1,17 +1,10 @@
-// What the landing page and the docs page have in common: the version badge,
-// the code colouring and the copy buttons.
-
-import cargo from "../../Cargo.toml";
+// What the landing page and the docs page have in common: the code
+// colouring and the copy buttons.
 
 export const $ = <T extends Element>(sel: string, root: ParentNode = document) => root.querySelector<T>(sel);
 export const $$ = <T extends Element>(sel: string, root: ParentNode = document) => [...root.querySelectorAll<T>(sel)];
 
 export const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-
-// The version comes from the crate itself, so the site never drifts from a release.
-export function stampVersion() {
-  for (const el of $$<HTMLElement>("[data-version]")) el.textContent = `v${cargo.package.version}`;
-}
 
 // ---- syntax colouring -----------------------------------------------------
 

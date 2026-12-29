@@ -1,9 +1,7 @@
-import { $, $$, esc, highlight, setupCopy, stampVersion } from "./shared";
+import { $, $$, esc, highlight, setupCopy } from "./shared";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
-
-stampVersion();
 
 // ---- terminal replay ------------------------------------------------------
 //

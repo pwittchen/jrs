@@ -14,8 +14,6 @@ bun run preview    # build, then serve dist/ on http://localhost:4173
 static host and from any path.
 
 No workflow publishes it: build it and copy `dist/` to where it is served.
-The version in the header is the one in `Cargo.toml` at build time, so a new
-release shows up only after a rebuild.
 
 - `index.html` is the landing page and a build entry point. Bun follows its
   links to `src/style.css`, `src/main.ts`, the contact section's `avatar.jpg`
@@ -29,10 +27,10 @@ release shows up only after a rebuild.
   never registered. `src/docs.css` imports `style.css` and adds the layout;
   each page needs a stylesheet of its own, since Bun refuses two entry points
   that bundle to the same CSS file.
-- `src/shared.ts` holds what both pages use: the version badge, the TOML
-  colouring and the copy buttons. A `<pre data-lang="toml">` is coloured as
-  TOML, `plain` not at all, anything else by its `#` comments; in the docs a
-  `data-file` attribute gives the block a caption.
+- `src/shared.ts` holds what both pages use: the TOML colouring and the copy
+  buttons. A `<pre data-lang="toml">` is coloured as TOML, `plain` not at all,
+  anything else by its `#` comments; in the docs a `data-file` attribute gives
+  the block a caption.
 - `why/index.html` is the "Why jrs" page, served at `wittchen.io/p/jrs/why/`, and
   the third entry point: what jrs gives a project by default, who it fits and
   when to stay with Maven or Gradle. `src/why.css` imports `style.css` for the
@@ -68,8 +66,6 @@ release shows up only after a rebuild.
   canonical link and the Open Graph and Twitter tags the other pages carry.
   `og.png` was drawn with ImageMagick from `../logo.png` and the IBM Plex Mono
   files in `node_modules`; redraw it if the logo or the tagline changes.
-- The version in the header is imported from `../Cargo.toml` at build time, so
-  the site shows whatever the crate is at.
 - The terminal replay in `src/main.ts` mirrors jrs's real output: 12-column
   right-aligned verbs and the summary frame from `ui::render_summary`. Keep it
   in step when the output layer changes.

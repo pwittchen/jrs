@@ -2,7 +2,7 @@
 // (specs/BENCHMARKS_SUMMARY.md), drawn from one table of numbers so the bars
 // and the tables cannot disagree. Keep RESULTS in step with that file.
 
-import { $, $$, setupCopy, stampVersion } from "./shared";
+import { $, $$, setupCopy } from "./shared";
 
 type Tool = "jrs" | "maven" | "gradle" | "gradleCc" | "gradleNoDaemon" | "gradleParallel";
 
@@ -660,7 +660,6 @@ function renderTrends(host: HTMLElement): void {
   select(Math.max(projects.findIndex((p) => p.id === "gen-2000"), 0));
 }
 
-stampVersion();
 setupCopy();
 for (const host of $$<HTMLElement>("[data-bars]")) renderBars(host);
 const trends = $<HTMLElement>("[data-trends]");

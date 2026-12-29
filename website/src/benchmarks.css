@@ -711,12 +711,7 @@
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .topnav .version,
   .topnav .label {
     display: none;
-  }
-
-  .topnav a[aria-label="GitHub"] {
-    margin-right: -0.7rem;
   }
 }

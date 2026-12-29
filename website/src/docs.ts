@@ -3,9 +3,7 @@
 // sidebar, the search index, the anchors and the code-block chrome are all
 // derived from that markup here, so adding a section is only writing it.
 
-import { $, $$, esc, highlight, setupCopy, stampVersion } from "./shared";
-
-stampVersion();
+import { $, $$, esc, highlight, setupCopy } from "./shared";
 
 const article = $<HTMLElement>(".doc-body")!;
 const toc = $<HTMLElement>("[data-toc]")!;

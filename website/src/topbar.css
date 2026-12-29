@@ -89,25 +89,15 @@
   color: var(--accent);
 }
 
-.topnav .version {
-  margin-left: 0.5rem;
-  padding: 0.45rem 0.8rem;
-  color: var(--accent);
-  font-family: var(--mono);
-  font-size: 0.8rem;
+/* The bar's last link: pulled out by its padding so the text, not the padding,
+   meets the content's right edge. The tap target keeps its size. */
+.topnav a[aria-label="GitHub"] {
+  margin-right: -0.7rem;
 }
 
 @media (max-width: 30rem) {
   .brand-page,
-  .topnav .version,
   .topnav .label {
     display: none;
-  }
-
-  /* With the bordered version badge gone, the GitHub mark is the bar's last
-     glyph: pull it out by its padding so the mark, not the padding, meets the
-     content's right edge. The tap target keeps its size. */
-  .topnav a[aria-label="GitHub"] {
-    margin-right: -0.7rem;
   }
 }

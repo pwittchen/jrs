@@ -171,12 +171,7 @@
   }
 
   /* No drawer here to hold the menu, so it keeps its links as icons. */
-  .topnav .version,
   .topnav .label {
     display: none;
-  }
-
-  .topnav a[aria-label="GitHub"] {
-    margin-right: -0.7rem;
   }
 }
