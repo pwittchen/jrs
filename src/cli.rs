@@ -283,6 +283,11 @@ pub enum Command {
         /// runtime-only ones.
         #[arg(long, conflicts_with = "test")]
         runtime: bool,
+        /// A test suite's classpath instead: its own classes, the test and
+        /// main classes, and the jars of the default tests and of the
+        /// suite's own `[test.suites.<NAME>.dependencies]`.
+        #[arg(long, value_name = "NAME", conflicts_with_all = ["test", "runtime"])]
+        suite: Option<String>,
     },
 
     /// Re-resolve dependencies and rewrite jrs.lock.
@@ -830,7 +835,11 @@ fn dispatch(cli: &Cli, ui: &Ui) -> Result<i32> {
             tool,
             task,
         } => session.tree_command(*depth, why.as_deref(), tool.as_deref(), task.as_deref()),
-        Command::Classpath { test, runtime } => session.classpath_command(*test, *runtime),
+        Command::Classpath {
+            test,
+            runtime,
+            suite,
+        } => session.classpath_command(*test, *runtime, suite.as_deref()),
         Command::Update => session.update_command(),
         Command::Verify => session.verify_command(),
         Command::Outdated => session.outdated_command(),

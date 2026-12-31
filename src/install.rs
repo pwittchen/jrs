@@ -134,7 +134,7 @@ pub fn pom_dependencies(
 ) -> Result<Vec<PomDependency>> {
     let mut dependencies = Vec::new();
     for member in upstream.iter().filter(|u| u.direct) {
-        if member.classpath == Classpath::Test {
+        if matches!(member.classpath, Classpath::Test | Classpath::Suite) {
             continue;
         }
         dependencies.push(PomDependency {
@@ -417,6 +417,7 @@ mod tests {
             packaging: packaging.to_string(),
             depth: 1,
             direct: true,
+            suites: Vec::new(),
             dependencies: Vec::new(),
             jar: None,
             checksum: None,
@@ -492,6 +493,12 @@ mod tests {
         m.dev_dependencies
             .push(Dependency::local("t", "libs/t.jar"));
         check(&m).expect("a test-only jar is nobody else's business");
+        let mut suite = crate::manifest::TestSuite::new("it", "src/it/java");
+        suite
+            .dependencies
+            .push(Dependency::local("s", "libs/s.jar"));
+        m.test.suites.push(suite);
+        check(&m).expect("nor is a suite's");
         m.dependencies.push(Dependency::local("x", "libs/x.jar"));
         let error = check(&m).unwrap_err();
         assert_eq!(error.exit_code(), 2);
@@ -499,7 +506,7 @@ mod tests {
     }
 
     #[test]
-    fn members_come_first_and_a_test_only_member_stays_out() {
+    fn members_come_first_and_one_only_tests_or_suites_name_stays_out() {
         let member = |name: &str, classpath, direct| Upstream {
             name: name.to_string(),
             version: "1.0.0".to_string(),
@@ -508,6 +515,7 @@ mod tests {
             classes_dir: PathBuf::new(),
             jar_path: PathBuf::new(),
             classpath,
+            suites: Vec::new(),
             direct,
         };
         let mut m = blank("app", "1.0.0", Path::new("/p"));
@@ -523,6 +531,7 @@ mod tests {
             member("core", Classpath::Compile, true),
             member("base", Classpath::Compile, false),
             member("fixtures", Classpath::Test, true),
+            member("harness", Classpath::Suite, true),
         ];
         let deps = pom_dependencies(&m, &Resolution::default(), &upstream).unwrap();
         let names: Vec<&str> = deps.iter().map(|d| d.artifact.as_str()).collect();

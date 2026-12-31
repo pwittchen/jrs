@@ -24,6 +24,10 @@ jacoco {
 dependencies {
     implementation 'org.springframework.boot:spring-boot-starter-web'
     testImplementation 'org.springframework.boot:spring-boot-starter-test'
+    integrationImplementation 'org.testcontainers:testcontainers:1.20.4'
+    integrationRuntimeOnly('org.postgresql:postgresql:42.7.4') {
+        exclude group: 'org.checkerframework'
+    }
 }
 
 tasks.withType(Test).configureEach {

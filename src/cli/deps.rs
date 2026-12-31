@@ -41,28 +41,42 @@ impl Session<'_> {
         Ok(exit::SUCCESS)
     }
 
-    pub(super) fn classpath_command(&self, test: bool, runtime: bool) -> Result<i32> {
+    pub(super) fn classpath_command(
+        &self,
+        test: bool,
+        runtime: bool,
+        suite: Option<&str>,
+    ) -> Result<i32> {
+        let suite = suite.map(|name| self.suite(name)).transpose()?;
         let resolution = self.dependencies(false)?;
         let project = self.project();
         let mut entries = Vec::new();
-        if test {
+        if let Some(suite) = suite {
+            entries.push(project.suite_dir(&suite.name).join("classes"));
+        }
+        if test || suite.is_some() {
             entries.push(project.test_classes_dir());
         }
         entries.push(project.classes_dir());
-        entries.extend(self.upstream_dirs(if test {
-            |_| true
-        } else if runtime {
-            Classpath::runs
+        if let Some(suite) = suite {
+            entries.extend(self.suite_upstream_dirs(&suite.name));
+            entries.extend(resolution.suite_classpath(&suite.name));
         } else {
-            Classpath::compiles
-        }));
-        entries.extend(if test {
-            resolution.classpath(Classpath::Test)
-        } else if runtime {
-            resolution.runtime_classpath()
-        } else {
-            resolution.classpath(Classpath::Compile)
-        });
+            entries.extend(self.upstream_dirs(if test {
+                Classpath::tests
+            } else if runtime {
+                Classpath::runs
+            } else {
+                Classpath::compiles
+            }));
+            entries.extend(if test {
+                resolution.classpath(Classpath::Test)
+            } else if runtime {
+                resolution.runtime_classpath()
+            } else {
+                resolution.classpath(Classpath::Compile)
+            });
+        }
         // The classpath is real output, for `java -cp "$(jrs classpath)"`.
         self.ui.suspend();
         self.ui.println_out(Toolchain::classpath(&entries));
@@ -99,6 +113,11 @@ impl Session<'_> {
                     .iter()
                     .map(|d| (format!("{} (dev)", d.key()), d)),
             )
+            .chain(self.manifest.test.suites.iter().flat_map(|s| {
+                s.dependencies
+                    .iter()
+                    .map(move |d| (format!("{} (suite {})", d.key(), s.name), d))
+            }))
             .filter(|(_, d)| !d.is_local() && !d.is_managed())
             .map(|(name, d)| (name, d.group.clone(), d.artifact.clone(), d.version.clone()))
             .collect();
@@ -230,7 +249,7 @@ impl Session<'_> {
         let mut rows = Vec::new();
         let mut unlicensed = Vec::new();
         for (p, licenses) in packages.iter().zip(&licenses) {
-            let name = format!("{}{}", p.coord, classpath_suffix(p.classpath));
+            let name = format!("{}{}", p.coord, classpath_suffix(p.classpath, &p.suites));
             if licenses.is_empty() {
                 unlicensed.push(p.coord.to_string());
                 rows.push([name, "(none declared)".to_string()]);
@@ -245,7 +264,7 @@ impl Session<'_> {
         for l in &locals {
             unlicensed.push(l.name.clone());
             rows.push([
-                format!("{}{}", l.name, classpath_suffix(l.classpath)),
+                format!("{}{}", l.name, classpath_suffix(l.classpath, &l.suites)),
                 "(a local jar: no POM to declare one)".to_string(),
             ]);
         }
@@ -323,7 +342,7 @@ impl Session<'_> {
                 }
                 hit = true;
                 rows.push([
-                    format!("{c}{}", classpath_suffix(p.classpath)),
+                    format!("{c}{}", classpath_suffix(p.classpath, &p.suites)),
                     advisory.label(),
                     advisory.severity.clone().unwrap_or_else(|| "-".into()),
                     advisory.fixed_after(&c.version).unwrap_or("-").to_string(),
@@ -806,6 +825,7 @@ impl Session<'_> {
             if upstream.direct {
                 let scope = match upstream.classpath {
                     Classpath::Compile => String::new(),
+                    Classpath::Suite => format!(", {}", suite_label(&upstream.suites)),
                     other => format!(", {}", other.as_str()),
                 };
                 root.children.push(TreeNode::styled(
@@ -816,7 +836,12 @@ impl Session<'_> {
         }
         let mut seen = Vec::new();
         let implied = self.manifest.implied_dependencies();
-        for ga in resolution.roots.iter().chain(&resolution.test_roots) {
+        for ga in resolution
+            .roots
+            .iter()
+            .chain(&resolution.test_roots)
+            .chain(resolution.suite_roots.iter().flat_map(|s| &s.roots))
+        {
             let mut node = Self::tree_node(resolution, ga, &mut seen, 0, limit);
             if let Some((_, language)) = implied.iter().find(|(d, _)| {
                 d.group == ga.group && d.artifact == ga.artifact && ga.classifier.is_none()
@@ -909,19 +934,25 @@ impl Session<'_> {
     /// `jrs tree --why <name>` for a local jar: nothing pulls it in but the
     /// manifest.
     fn local_why(&self, local: &resolve::LocalJar) -> TreeNode {
-        let table = if local.classpath == Classpath::Test {
-            "dev-dependencies"
-        } else {
-            "dependencies"
+        let tables: Vec<String> = match local.classpath {
+            Classpath::Test => vec!["dev-dependencies".to_string()],
+            Classpath::Suite => local
+                .suites
+                .iter()
+                .map(|s| format!("test.suites.{s}.dependencies"))
+                .collect(),
+            _ => vec!["dependencies".to_string()],
         };
         let mut node = TreeNode::styled(local_label(local), Style::None);
-        node.children.push(TreeNode::styled(
-            format!(
-                "{} v{} [{table}]",
-                self.manifest.name, self.manifest.version
-            ),
-            Style::Bold,
-        ));
+        for table in tables {
+            node.children.push(TreeNode::styled(
+                format!(
+                    "{} v{} [{table}]",
+                    self.manifest.name, self.manifest.version
+                ),
+                Style::Bold,
+            ));
+        }
         node
     }
 
@@ -952,6 +983,16 @@ impl Session<'_> {
                 Style::Bold,
             ));
         }
+        for suite in resolution
+            .suite_roots
+            .iter()
+            .filter(|s| s.roots.contains(ga))
+        {
+            node.children.push(TreeNode::styled(
+                format!("{project} [test.suites.{}.dependencies]", suite.suite),
+                Style::Bold,
+            ));
+        }
         if path.len() > 32 {
             return node;
         }
@@ -975,7 +1016,7 @@ impl Session<'_> {
 /// `[managed]` decided says so.
 fn package_label(package: &resolve::ResolvedPackage) -> (String, Style) {
     let mut label = package.coord.to_string();
-    label.push_str(classpath_suffix(package.classpath));
+    label.push_str(&classpath_suffix(package.classpath, &package.suites));
     if package.managed {
         label.push_str(" (managed)");
     }
@@ -988,13 +1029,21 @@ fn package_label(package: &resolve::ResolvedPackage) -> (String, Style) {
 }
 
 /// What `jrs tree` adds after a package that is not on every classpath.
-fn classpath_suffix(classpath: Classpath) -> &'static str {
+fn classpath_suffix(classpath: Classpath, suites: &[String]) -> String {
     match classpath {
-        Classpath::Test => " (test)",
-        Classpath::Provided => " (compile-only)",
-        Classpath::Runtime => " (runtime-only)",
-        Classpath::Compile => "",
+        Classpath::Test => " (test)".to_string(),
+        Classpath::Provided => " (compile-only)".to_string(),
+        Classpath::Runtime => " (runtime-only)".to_string(),
+        Classpath::Suite => format!(" ({})", suite_label(suites)),
+        Classpath::Compile => String::new(),
     }
+}
+
+/// `suite integration`, or `suites e2e, integration`: the suites whose
+/// classpath something is on, as a tree names them.
+fn suite_label(suites: &[String]) -> String {
+    let plural = if suites.len() == 1 { "" } else { "s" };
+    format!("suite{plural} {}", suites.join(", "))
 }
 
 /// Rows as left-aligned columns two spaces apart, the last one unpadded.
@@ -1027,6 +1076,6 @@ fn local_label(local: &resolve::LocalJar) -> String {
         "{} = {}{}",
         local.name,
         local.path,
-        classpath_suffix(local.classpath)
+        classpath_suffix(local.classpath, &local.suites)
     )
 }

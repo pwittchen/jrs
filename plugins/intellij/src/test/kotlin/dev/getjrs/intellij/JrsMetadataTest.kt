@@ -124,6 +124,8 @@ class JrsMetadataTest {
         assertEquals("core", ref.name)
         assertEquals("/work/core/target/classes", ref.output)
         assertEquals(DependencyScope.RUNTIME, JrsModelApplier.scope(ref.classpath))
+        // A member only a test suite names is test scope: the IDE has no module per suite.
+        assertEquals(DependencyScope.TEST, JrsModelApplier.scope("suite"))
         // A single project's model is a list of one.
         assertEquals(listOf("app"), JrsMetadata.parseAll(json).map { it.project.name })
     }

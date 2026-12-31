@@ -409,7 +409,7 @@ impl Session<'_> {
                 resolution.runtime_classpath(),
             ),
             test: with(
-                dirs(vec![test_classes, classes], |_| true),
+                dirs(vec![test_classes, classes], Classpath::tests),
                 resolution.classpath(Classpath::Test),
             ),
         })

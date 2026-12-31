@@ -462,59 +462,22 @@ fn gradle_workspace(root: &Path, build_file: &Path) -> Result<Option<WorkspaceMi
 }
 
 /// `project(":core")` and `projects.core` become paths to the member's
-/// directory, named by its project name.
+/// directory, named by its project name, in `[dependencies]` and in each test
+/// suite's own table.
 fn link_gradle_projects(members: &mut [(String, Migration)], report: &mut Report) {
     let known: Vec<(String, String)> = members
         .iter()
         .map(|(dir, m)| (dir.clone(), m.manifest.name.clone()))
         .collect();
-    let squash = |s: &str| {
-        s.chars()
-            .filter(|c| c.is_alphanumeric())
-            .flat_map(char::to_lowercase)
-            .collect::<String>()
-    };
     let mut links = 0;
     for (dir, migration) in members.iter_mut() {
         let modules = std::mem::take(&mut migration.manifest.modules);
-        for mut module in modules {
-            let target = if let Some(accessor) = module.path.strip_prefix("projects.") {
-                let wanted: Vec<String> = accessor.split('.').map(&squash).collect();
-                known.iter().find(|(d, _)| {
-                    let parts: Vec<String> = d.split('/').map(&squash).collect();
-                    parts == wanted
-                })
-            } else {
-                let wanted = module.path.trim_start_matches(':').replace(':', "/");
-                known.iter().find(|(d, _)| *d == wanted)
-            };
-            let Some((target_dir, name)) = target else {
-                migration.report.skipped(format!(
-                    "a dependency on the project `{}`, which is not a member of the workspace",
-                    module.path
-                ));
-                continue;
-            };
-            if target_dir == dir {
-                continue;
-            }
-            module.name.clone_from(name);
-            module.path = relative(dir, target_dir);
-            migration.report.migrated(format!(
-                "{} = {{ path = \"{}\" }} (from project(\":{}\"))",
-                module.name,
-                module.path,
-                target_dir.replace('/', ":")
-            ));
-            if !migration
-                .manifest
-                .modules
-                .iter()
-                .any(|m| m.name == module.name)
-            {
-                migration.manifest.modules.push(module);
-                links += 1;
-            }
+        migration.manifest.modules = link_modules(&known, dir, modules, &mut migration.report);
+        links += migration.manifest.modules.len();
+        for suite in &mut migration.manifest.test.suites {
+            let modules = std::mem::take(&mut suite.modules);
+            suite.modules = link_modules(&known, dir, modules, &mut migration.report);
+            links += suite.modules.len();
         }
     }
     if links > 0 {
@@ -522,6 +485,57 @@ fn link_gradle_projects(members: &mut [(String, Migration)], report: &mut Report
             "{links} project(...) dependencies became path dependencies"
         ));
     }
+}
+
+/// The members `modules`, which the member in `dir` declares, name; those
+/// that are not members are reported and left out.
+fn link_modules(
+    known: &[(String, String)],
+    dir: &str,
+    modules: Vec<ModuleDependency>,
+    report: &mut Report,
+) -> Vec<ModuleDependency> {
+    let squash = |s: &str| {
+        s.chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect::<String>()
+    };
+    let mut linked: Vec<ModuleDependency> = Vec::new();
+    for mut module in modules {
+        let target = if let Some(accessor) = module.path.strip_prefix("projects.") {
+            let wanted: Vec<String> = accessor.split('.').map(&squash).collect();
+            known.iter().find(|(d, _)| {
+                let parts: Vec<String> = d.split('/').map(&squash).collect();
+                parts == wanted
+            })
+        } else {
+            let wanted = module.path.trim_start_matches(':').replace(':', "/");
+            known.iter().find(|(d, _)| *d == wanted)
+        };
+        let Some((target_dir, name)) = target else {
+            report.skipped(format!(
+                "a dependency on the project `{}`, which is not a member of the workspace",
+                module.path
+            ));
+            continue;
+        };
+        if target_dir == dir {
+            continue;
+        }
+        module.name.clone_from(name);
+        module.path = relative(dir, target_dir);
+        report.migrated(format!(
+            "{} = {{ path = \"{}\" }} (from project(\":{}\"))",
+            module.name,
+            module.path,
+            target_dir.replace('/', ":")
+        ));
+        if !linked.iter().any(|m| m.name == module.name) {
+            linked.push(module);
+        }
+    }
+    linked
 }
 
 fn dir_name(root: &Path) -> String {

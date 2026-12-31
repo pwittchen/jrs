@@ -4605,6 +4605,18 @@ fn junit_project(
 ) -> Polyglot {
     let fixture = FixtureRepo::new(scratch);
     fixture.publish_fake_launcher(scratch, toolchain);
+    junit_project_in(scratch, &fixture, launcher, test_table, files)
+}
+
+/// [`junit_project`] over a repository fixture the fake launcher is already
+/// published in, for a project that needs libraries of its own published too.
+fn junit_project_in(
+    scratch: &Scratch,
+    fixture: &FixtureRepo,
+    launcher: &str,
+    test_table: &str,
+    files: &[(&str, &str)],
+) -> Polyglot {
     let markers = scratch.join("markers");
     std::fs::create_dir_all(&markers).unwrap();
     scratch.write(
@@ -4738,6 +4750,241 @@ fn a_test_suite_runs_apart_from_the_tests_on_top_of_them() {
     assert_eq!(code, 2, "{stderr}");
     assert!(
         stderr.contains("there is no test suite `nope` in jrs.toml (declared: `e2e`)"),
+        "{stderr}"
+    );
+}
+
+/// Passes only on a classpath that has no `org.example.driver.Driver`.
+fn lacks_the_driver(class: &str, method: &str) -> String {
+    format!(
+        "package com.example;\n\nimport org.junit.jupiter.api.Test;\n\n\
+         class {class} {{\n    @Test\n    void {method}() {{\n        \
+         try {{\n            Class.forName(\"org.example.driver.Driver\");\n        }} \
+         catch (ClassNotFoundException e) {{\n            return;\n        }}\n        \
+         throw new AssertionError(\"the driver is on this classpath\");\n    }}\n}}\n"
+    )
+}
+
+/// Uses the driver the way only code compiled against it can.
+const USES_THE_DRIVER: &str = "package com.example;\n\n\
+    import org.junit.jupiter.api.Test;\n\n\
+    class UsesDriverTest {\n    @Test\n    void usesIt() {\n        \
+    if (!\"driver 1.0\".equals(org.example.driver.Driver.name())) \
+    throw new AssertionError(\"driver\");\n    }\n}\n";
+
+/// A project whose `e2e` suite alone depends on `org.example:driver`, beside
+/// the default tests and a second suite, `other`, that do not.
+fn suite_library_project(scratch: &Scratch, toolchain: &Toolchain) -> Polyglot {
+    let fixture = FixtureRepo::new(scratch);
+    fixture.publish_fake_launcher(scratch, toolchain);
+    let driver = scratch.join("driver.jar");
+    class_jar(
+        toolchain,
+        scratch,
+        "org.example.driver.Driver",
+        "    public static String name() { return \"driver 1.0\"; }",
+        &driver,
+    );
+    let coord = Coord::new("org.example", "driver", "1.0.0");
+    fixture.publish_pom(
+        &coord,
+        "<project><groupId>org.example</groupId><artifactId>driver</artifactId>\
+         <version>1.0.0</version></project>",
+    );
+    fixture.publish_jar(&coord, &std::fs::read(&driver).unwrap());
+
+    let default_test = lacks_the_driver("NoDriverTest", "defaultTestsLackTheDriver");
+    let p = junit_project_in(
+        scratch,
+        &fixture,
+        FAKE_LAUNCHER_6,
+        "\n[test.suites.e2e]\ntest-dir = \"src/e2e/java\"\n\n\
+         [test.suites.e2e.dependencies]\n\"org.example:driver\" = \"1.0.0\"\n\n\
+         [test.suites.other]\ntest-dir = \"src/other/java\"\n",
+        &[
+            ("AddTest.java", ADD_TEST),
+            ("NoDriverTest.java", default_test.as_str()),
+        ],
+    );
+    scratch.write(
+        "app/src/e2e/java/com/example/DriverTest.java",
+        "package com.example;\n\nimport org.junit.jupiter.api.Test;\n\n\
+         class DriverTest {\n    @Test\n    void suiteHasItsOwnDriver() {\n        \
+         if (!\"driver 1.0\".equals(org.example.driver.Driver.name())) \
+         throw new AssertionError(\"driver\");\n    }\n}\n",
+    );
+    scratch.write(
+        "app/src/other/java/com/example/OtherTest.java",
+        &lacks_the_driver("OtherTest", "otherSuiteLacksTheDriver"),
+    );
+    p
+}
+
+/// A library only a suite names is on that suite's compile and run classpath
+/// and on no other: a default test that uses it does not compile, as with
+/// Gradle's `integrationImplementation`, and a suite that does not name it
+/// does not run against it either.
+#[test]
+fn a_suites_own_library_is_on_that_suites_classpath_only() {
+    let toolchain = require_jdk!();
+    let scratch = Scratch::new("suite-library");
+    let p = suite_library_project(&scratch, &toolchain);
+
+    let (code, stdout, stderr) = p.jrs(&["test"]);
+    assert_eq!(code, 0, "{stdout}\n{stderr}");
+    assert!(stdout.contains("defaultTestsLackTheDriver"), "{stdout}");
+    assert!(!stdout.contains("suiteHasItsOwnDriver"), "{stdout}");
+
+    let (code, stdout, stderr) = p.jrs(&["test", "--suite", "e2e"]);
+    assert_eq!(code, 0, "{stdout}\n{stderr}");
+    assert!(stdout.contains("suiteHasItsOwnDriver"), "{stdout}");
+    assert!(!stdout.contains("defaultTestsLackTheDriver"), "{stdout}");
+
+    let (code, stdout, stderr) = p.jrs(&["test", "--suite", "other"]);
+    assert_eq!(code, 0, "{stdout}\n{stderr}");
+    assert!(stdout.contains("otherSuiteLacksTheDriver"), "{stdout}");
+
+    let lock = std::fs::read_to_string(p.root.join("jrs.lock")).unwrap();
+    assert!(
+        lock.contains("suite-roots = { e2e = [\"org.example:driver\"] }\n"),
+        "{lock}"
+    );
+    assert!(
+        lock.contains(
+            "artifact = \"driver\"\nversion = \"1.0.0\"\nclasspath = \"suite\"\n\
+             suites = [\"e2e\"]\n"
+        ),
+        "{lock}"
+    );
+
+    // A default test that uses it does not compile, and the suites, which
+    // compile on top of the default tests, wait for it.
+    scratch.write(
+        "app/src/test/java/com/example/UsesDriverTest.java",
+        USES_THE_DRIVER,
+    );
+    let (code, _, stderr) = p.jrs(&["test"]);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(
+        stderr.contains("UsesDriverTest.java") && stderr.contains("org.example.driver"),
+        "{stderr}"
+    );
+    let (code, _, stderr) = p.jrs(&["test", "--suite", "e2e"]);
+    assert_eq!(code, 1, "{stderr}");
+
+    // The same test in the suite that names the driver is fine.
+    std::fs::rename(
+        p.root.join("src/test/java/com/example/UsesDriverTest.java"),
+        p.root.join("src/e2e/java/com/example/UsesDriverTest.java"),
+    )
+    .unwrap();
+    let (code, stdout, stderr) = p.jrs(&["test"]);
+    assert_eq!(code, 0, "{stdout}\n{stderr}");
+    let (code, stdout, stderr) = p.jrs(&["test", "--suite", "e2e"]);
+    assert_eq!(code, 0, "{stdout}\n{stderr}");
+    assert!(
+        stdout.contains("usesIt") && stdout.contains("suiteHasItsOwnDriver"),
+        "{stdout}"
+    );
+}
+
+/// `jrs classpath --suite`, `jrs tree` and `jrs metadata` tell a suite's own
+/// libraries from the default tests'.
+#[test]
+fn classpath_tree_and_metadata_tell_a_suites_library_apart() {
+    let toolchain = require_jdk!();
+    let scratch = Scratch::new("suite-library-views");
+    let p = suite_library_project(&scratch, &toolchain);
+    let ok = |args: &[&str]| {
+        let (code, stdout, stderr) = p.jrs(args);
+        assert_eq!(code, 0, "{args:?}: {stderr}");
+        stdout
+    };
+    let entries =
+        |args: &[&str]| -> Vec<PathBuf> { std::env::split_paths(ok(args).trim()).collect() };
+    let has_driver = |entries: &[PathBuf]| {
+        entries
+            .iter()
+            .any(|e| e.file_name().is_some_and(|n| n == "driver-1.0.0.jar"))
+    };
+
+    let suite = entries(&["classpath", "--suite", "e2e"]);
+    assert!(has_driver(&suite), "{suite:?}");
+    assert!(
+        suite[0].ends_with("target/suites/e2e/classes")
+            && suite[1].ends_with("target/test-classes")
+            && suite[2].ends_with("target/classes"),
+        "the suite's classes first, then the tests', then the main ones: {suite:?}"
+    );
+    for args in [
+        &["classpath", "--suite", "other"][..],
+        &["classpath"],
+        &["classpath", "--test"],
+        &["classpath", "--runtime"],
+    ] {
+        let entries = entries(args);
+        assert!(
+            !entries.is_empty() && !has_driver(&entries),
+            "{args:?}: {entries:?}"
+        );
+    }
+    let (code, _, stderr) = p.jrs(&["classpath", "--suite", "nope"]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(
+        stderr.contains("there is no test suite `nope` in jrs.toml (declared: `e2e`, `other`)"),
+        "{stderr}"
+    );
+    let (code, _, stderr) = p.jrs(&["classpath", "--suite", "e2e", "--test"]);
+    assert_eq!(code, 2, "{stderr}");
+
+    let tree = ok(&["tree"]);
+    assert!(
+        tree.contains("org.example:driver:1.0.0 (suite e2e)"),
+        "{tree}"
+    );
+    let why = ok(&["tree", "--why", "driver"]);
+    assert!(
+        why.contains("tested v1.0.0 [test.suites.e2e.dependencies]"),
+        "{why}"
+    );
+
+    let model = jrs::json::Json::parse(&ok(&["metadata"])).unwrap();
+    let coordinates = |classpath: Option<&jrs::json::Json>| -> Vec<String> {
+        classpath
+            .map(jrs::json::Json::items)
+            .unwrap()
+            .iter()
+            .filter_map(|e| e.get("coordinate").and_then(|c| c.as_str()))
+            .map(str::to_string)
+            .collect()
+    };
+    let suites = model.get("suites").map(jrs::json::Json::items).unwrap();
+    let suite_named = |name: &str| {
+        suites
+            .iter()
+            .find(|s| s.get("name").and_then(|n| n.as_str()) == Some(name))
+            .unwrap()
+    };
+    let driver = "org.example:driver:1.0.0".to_string();
+    assert!(coordinates(suite_named("e2e").get("classpath")).contains(&driver));
+    assert!(!coordinates(suite_named("other").get("classpath")).contains(&driver));
+    let classpaths = model.get("classpaths").unwrap();
+    for kind in ["compile", "runtime", "test"] {
+        assert!(
+            !coordinates(classpaths.get(kind)).contains(&driver),
+            "{kind}"
+        );
+    }
+
+    // `jrs remove` edits the two tables of the project and says so for a
+    // library only a suite names.
+    let (code, _, stderr) = p.jrs(&["remove", "org.example:driver"]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(
+        stderr.contains(
+            "`org.example:driver` is declared only in [test.suites.e2e.dependencies], which \
+             `jrs remove` does not edit"
+        ),
         "{stderr}"
     );
 }

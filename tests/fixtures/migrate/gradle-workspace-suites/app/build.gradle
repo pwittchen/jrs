@@ -1,0 +1,23 @@
+plugins {
+    id 'java'
+}
+
+sourceSets {
+    integration {
+        compileClasspath += sourceSets.main.output + sourceSets.test.output
+        runtimeClasspath += sourceSets.main.output + sourceSets.test.output
+    }
+}
+
+dependencies {
+    implementation 'com.google.guava:guava:33.4.0-jre'
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.11.4'
+    integrationImplementation project(':harness')
+    integrationImplementation 'org.testcontainers:testcontainers:1.20.4'
+}
+
+tasks.register('integrationTest', Test) {
+    testClassesDirs = sourceSets.integration.output.classesDirs
+    classpath = sourceSets.integration.runtimeClasspath
+    useJUnitPlatform()
+}

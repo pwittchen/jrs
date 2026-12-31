@@ -394,8 +394,9 @@ pub enum ShareClasses {
 /// One `[test.suites.<name>]`: Gradle's extra source set with its own `Test`
 /// task (`integrationTest`, `e2e`). It compiles against the main classes, the
 /// default test classes and the test classpath, as a Gradle source set whose
-/// configurations extend `test`'s does, and runs in a JVM set up by its own
-/// keys rather than `[test]`'s.
+/// configurations extend `test`'s does, plus the libraries and members of its
+/// own `[test.suites.<name>.dependencies]`, and runs in a JVM set up by its
+/// own keys rather than `[test]`'s.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TestSuite {
     pub name: String,
@@ -410,13 +411,42 @@ pub struct TestSuite {
     /// As `test.retries` and `test.forks`, for this suite; `0` when unset.
     pub retries: u32,
     pub forks: u32,
+    /// `[test.suites.<name>.dependencies]`: libraries and local jars that join
+    /// the project's one resolution but go on this suite's compile and run
+    /// classpath alone, not on the default tests' and not on another suite's.
+    pub dependencies: Vec<Dependency>,
+    /// The workspace members the same table names by `path`, in declaration
+    /// order: their classes go on this suite's classpath alone.
+    pub modules: Vec<ModuleDependency>,
 }
 
 impl TestSuite {
+    /// A suite with sources in `test_dir` and nothing else set.
+    pub fn new(name: impl Into<String>, test_dir: impl Into<PathBuf>) -> TestSuite {
+        let test_dir = test_dir.into();
+        TestSuite {
+            name: name.into(),
+            test_resource_dir: parse::default_test_resource_dir(&test_dir),
+            test_dir,
+            jvm_args: Vec::new(),
+            env: Vec::new(),
+            retries: 0,
+            forks: 0,
+            dependencies: Vec::new(),
+            modules: Vec::new(),
+        }
+    }
+
     /// How many test JVMs to run: `forks`, or `None` when it is not set.
     #[must_use]
     pub fn forks(&self) -> Option<u32> {
         (self.forks > 0).then_some(self.forks)
+    }
+
+    /// `test.suites.<name>.dependencies`, as messages name the table.
+    #[must_use]
+    pub fn dependencies_section(&self) -> String {
+        format!("test.suites.{}.dependencies", self.name)
     }
 }
 
@@ -872,7 +902,9 @@ pub struct Manifest {
     pub dev_dependencies: Vec<Dependency>,
     /// Path dependencies on other workspace members, `[dependencies]` first
     /// and then `[dev-dependencies]`, each in declaration order. Never part
-    /// of `dependencies`: a module has no coordinate to resolve.
+    /// of `dependencies`: a module has no coordinate to resolve. A suite's
+    /// are on the suite (`TestSuite::modules`); [`Manifest::module_dependencies`]
+    /// has them all.
     pub modules: Vec<ModuleDependency>,
     /// `[managed]`, in declaration order: pinned versions and BOMs.
     pub managed: Vec<Managed>,
@@ -933,6 +965,14 @@ impl Manifest {
     #[must_use]
     pub fn language(&self, language: Language) -> Option<&LanguageConfig> {
         self.languages.iter().find(|c| c.language == language)
+    }
+
+    /// Every path dependency on another workspace member: `[dependencies]`'
+    /// and `[dev-dependencies]`', then each test suite's.
+    pub fn module_dependencies(&self) -> impl Iterator<Item = &ModuleDependency> + '_ {
+        self.modules
+            .iter()
+            .chain(self.test.suites.iter().flat_map(|s| &s.modules))
     }
 
     #[must_use]

@@ -7,9 +7,9 @@ use super::render::quote;
 use super::template::{Placeholder, Template};
 use super::validate::{
     check_classifier, check_jrs_version, check_languages, check_one_classpath,
-    check_path_templates, check_versionless, refuse_task_placeholders, release_parts,
-    valid_group_pattern, validate_attribute_name, validate_class_name, validate_name,
-    validate_package_name, validate_task_name,
+    check_path_templates, check_suite_classpath, check_versionless, refuse_task_placeholders,
+    release_parts, valid_group_pattern, validate_attribute_name, validate_class_name,
+    validate_name, validate_package_name, validate_task_name,
 };
 use super::{
     Action, Builtin, CENTRAL_NAME, CENTRAL_URL, CoverageCounter, CoverageMinimum, Dependency,
@@ -67,6 +67,7 @@ const SUITE_KEYS: &[&str] = &[
     "env",
     "retries",
     "forks",
+    "dependencies",
 ];
 
 const PACKAGE_KEYS: &[&str] = &["add-modules", "manifest", "native-image-args", "relocate"];
@@ -388,7 +389,7 @@ impl Manifest {
             }
         }
         let managed = parse_managed(&table)?;
-        check_versionless(&dependencies, &dev_dependencies, &managed)?;
+        check_versionless(&dependencies, &dev_dependencies, &test.suites, &managed)?;
         let repositories = parse_repositories(&table)?;
         let tasks = parse_tasks(&table, &mut warnings)?;
         let hooks = parse_hooks(&table, &mut warnings)?;
@@ -841,8 +842,8 @@ fn parse_dependency_table(value: Option<&toml::Value>, section: &str) -> Result<
     let (dependencies, modules) = parse_dependency_table_with_modules(value, section)?;
     if let Some(m) = modules.first() {
         return Err(JrsError::manifest(format!(
-            "`{section}.\"{}\"` names a directory, `{}`: only [dependencies] and \
-             [dev-dependencies] may depend on another workspace member",
+            "`{section}.\"{}\"` names a directory, `{}`: only [dependencies], [dev-dependencies] \
+             and a test suite's dependencies may depend on another workspace member",
             m.name, m.path
         )));
     }
@@ -1653,7 +1654,9 @@ fn test_forks(t: &toml::Table) -> Result<u32> {
 }
 
 /// `[test.suites.<name>]`, in declaration order. A suite's name is a task
-/// name's shape, since it is typed on the command line.
+/// name's shape, since it is typed on the command line. Its `dependencies`
+/// table is read as `[dependencies]` is, with the workspace members it names
+/// apart, and cannot choose between the compile and the runtime classpath.
 fn parse_suites(t: &toml::Table, warnings: &mut Vec<String>) -> Result<Vec<TestSuite>> {
     let Some(value) = t.get("suites") else {
         return Ok(Vec::new());
@@ -1703,6 +1706,10 @@ fn parse_suites(t: &toml::Table, warnings: &mut Vec<String>) -> Result<Vec<TestS
                     ))
                 })?,
         };
+        let dependencies_section = format!("{section}.dependencies");
+        let (dependencies, modules) =
+            parse_dependency_table_with_modules(t.get("dependencies"), &dependencies_section)?;
+        check_suite_classpath(&dependencies_section, &dependencies, &modules)?;
         out.push(TestSuite {
             name: name.clone(),
             test_dir,
@@ -1711,6 +1718,8 @@ fn parse_suites(t: &toml::Table, warnings: &mut Vec<String>) -> Result<Vec<TestS
             env: parse_jvm_env(t, &section)?,
             retries: optional_count(t, "retries", &section)?,
             forks,
+            dependencies,
+            modules,
         });
     }
     Ok(out)

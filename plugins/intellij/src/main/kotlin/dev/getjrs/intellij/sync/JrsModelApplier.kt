@@ -91,7 +91,7 @@ object JrsModelApplier {
     fun scope(classpath: String): DependencyScope = when (classpath) {
         "provided" -> DependencyScope.PROVIDED
         "runtime" -> DependencyScope.RUNTIME
-        "test" -> DependencyScope.TEST
+        "test", "suite" -> DependencyScope.TEST
         else -> DependencyScope.COMPILE
     }
 

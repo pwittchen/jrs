@@ -105,7 +105,66 @@ pub fn metadata(inputs: &Inputs<'_>) -> Result<Json> {
         ));
         pairs.push(("modules".to_string(), modules_json(workspace.upstream)));
     }
+    // Likewise a project without suites has no key for them.
+    if !m.test.suites.is_empty()
+        && let Json::Object(pairs) = &mut document
+    {
+        let after_test = pairs
+            .iter()
+            .position(|(key, _)| key == "test")
+            .map_or(pairs.len(), |i| i + 1);
+        pairs.insert(
+            after_test,
+            (
+                "suites".to_string(),
+                suites_json(m, &project, inputs.resolution, inputs.cache),
+            ),
+        );
+    }
     Ok(document)
+}
+
+/// Each test suite as a unit of its own, like `test`, and the classpath of
+/// the jars it compiles and runs against: the default tests', and its own
+/// dependencies' besides. `null` without a resolved graph (`--no-deps`).
+/// A suite's sources are in one directory, in Java and in any language the
+/// manifest turns on.
+fn suites_json(
+    m: &Manifest,
+    project: &Project<'_>,
+    resolution: Option<&Resolution>,
+    cache: Option<&Cache>,
+) -> Json {
+    Json::Array(
+        m.test
+            .suites
+            .iter()
+            .map(|suite| {
+                let dir = m.root.join(&suite.test_dir);
+                let sources: Vec<(Language, PathBuf)> = std::iter::once(Language::Java)
+                    .chain(m.languages.iter().map(|c| c.language))
+                    .map(|language| (language, dir.clone()))
+                    .collect();
+                let mut unit = unit_json(
+                    &sources,
+                    &[],
+                    &[m.root.join(&suite.test_resource_dir)],
+                    &[],
+                    &project.suite_dir(&suite.name).join("classes"),
+                );
+                if let Json::Object(pairs) = &mut unit {
+                    pairs.insert(0, ("name".to_string(), Json::string(&suite.name)));
+                    pairs.push((
+                        "classpath".to_string(),
+                        Json::or_null(resolution, |r| {
+                            entries(r, &r.suite_classpath(&suite.name), cache)
+                        }),
+                    ));
+                }
+                unit
+            })
+            .collect(),
+    )
 }
 
 /// The members a member depends on, nearest first: each one's name, root,
@@ -116,14 +175,26 @@ fn modules_json(upstream: &[Upstream]) -> Json {
         upstream
             .iter()
             .map(|u| {
-                Json::object([
+                let mut module = Json::object([
                     ("name", Json::string(&u.name)),
                     ("version", Json::string(&u.version)),
                     ("root", Json::path(&absolute(&u.root))),
                     ("output", Json::path(&absolute(&u.classes_dir))),
                     ("classpath", Json::string(u.classpath.as_str())),
-                    ("direct", Json::Bool(u.direct)),
-                ])
+                ]);
+                // Only a suite's own module says whose.
+                if u.classpath == Classpath::Suite
+                    && let Json::Object(pairs) = &mut module
+                {
+                    pairs.push((
+                        "suites".to_string(),
+                        Json::Array(u.suites.iter().map(Json::string).collect()),
+                    ));
+                }
+                if let Json::Object(pairs) = &mut module {
+                    pairs.push(("direct".to_string(), Json::Bool(u.direct)));
+                }
+                module
             })
             .collect(),
     )
@@ -560,5 +631,107 @@ mod tests {
             section("compile").contains("\"sources\": null"),
             "api has no sources jar"
         );
+    }
+
+    #[test]
+    fn a_suite_is_a_unit_of_its_own_with_the_classpath_it_compiles_against() {
+        let lock = Lockfile::parse(
+            "version = 1\nmanifest-checksum = \"x\"\n\
+             roots = [\"org.example:lib\"]\ntest-roots = [\"org.example:junit\"]\n\
+             suite-roots = { integration = [\"org.example:driver\"] }\n\
+             [[package]]\ngroup = \"org.example\"\nartifact = \"driver\"\nversion = \"3.0\"\n\
+             classpath = \"suite\"\nsuites = [\"integration\"]\npackaging = \"jar\"\n\
+             depth = 1\ndirect = true\n\
+             [[package]]\ngroup = \"org.example\"\nartifact = \"junit\"\nversion = \"5.0\"\n\
+             classpath = \"test\"\npackaging = \"jar\"\ndepth = 1\ndirect = true\n\
+             [[package]]\ngroup = \"org.example\"\nartifact = \"lib\"\nversion = \"1.0\"\n\
+             classpath = \"compile\"\npackaging = \"jar\"\ndepth = 1\ndirect = true\n",
+            Path::new("jrs.lock"),
+        )
+        .unwrap();
+        let mut resolution = lock.to_resolution();
+        for p in &mut resolution.packages {
+            p.jar = Some(PathBuf::from(format!("/jars/{}.jar", p.coord.artifact)));
+        }
+        let m = manifest(
+            "[dependencies]\n\"org.example:lib\" = \"1.0\"\n\
+             [dev-dependencies]\n\"org.example:junit\" = \"5.0\"\n\
+             [test.suites.integration]\ntest-dir = \"src/it/java\"\n\
+             [test.suites.integration.dependencies]\n\"org.example:driver\" = \"3.0\"\n\
+             [test.suites.e2e]\ntest-dir = \"src/e2e/java\"\n",
+        );
+        let text = render(&Inputs {
+            manifest: &m,
+            toolchain: None,
+            resolution: Some(&resolution),
+            cache: None,
+            workspace: None,
+        });
+
+        let keys: Vec<&str> = text
+            .lines()
+            .filter(|l| l.starts_with("  \"") && !l.starts_with("   "))
+            .map(|l| l.trim_start().split('"').nth(1).unwrap())
+            .collect();
+        let at = |key: &str| keys.iter().position(|k| *k == key).unwrap();
+        assert_eq!(at("suites"), at("test") + 1, "{keys:?}");
+
+        let coordinates = |s: &str| -> Vec<String> {
+            s.lines()
+                .filter_map(|l| l.trim().strip_prefix("\"coordinate\": "))
+                .map(|c| c.trim_end_matches(',').to_string())
+                .collect()
+        };
+        let start = text.find("\"suites\": [").unwrap();
+        let suites = &text[start..];
+        let integration = &suites[suites.find("\"name\": \"integration\"").unwrap()
+            ..suites.find("\"name\": \"e2e\"").unwrap()];
+        let e2e = &suites
+            [suites.find("\"name\": \"e2e\"").unwrap()..suites.find("\"target-dir\"").unwrap()];
+        assert_eq!(
+            coordinates(integration),
+            [
+                "\"org.example:driver:3.0\"",
+                "\"org.example:junit:5.0\"",
+                "\"org.example:lib:1.0\""
+            ],
+            "the default tests' jars and the suite's own"
+        );
+        assert_eq!(
+            coordinates(e2e),
+            ["\"org.example:junit:5.0\"", "\"org.example:lib:1.0\""]
+        );
+        let output = root()
+            .join("target")
+            .join("suites")
+            .join("integration")
+            .join("classes");
+        assert!(
+            integration.contains(&crate::json::escape(&output.display().to_string())),
+            "{integration}"
+        );
+        let dir = root().join("src").join("it").join("java");
+        assert!(
+            integration.contains(&crate::json::escape(&dir.display().to_string())),
+            "{integration}"
+        );
+
+        let test = &text[text.find("\"classpaths\"").unwrap()..];
+        let test = &test[test.find("\"test\": [").unwrap()..];
+        let test = &test[..test.find("\n    ]").unwrap()];
+        assert_eq!(
+            coordinates(test),
+            ["\"org.example:junit:5.0\"", "\"org.example:lib:1.0\""],
+            "the default tests do not see a suite's library"
+        );
+
+        let without = render(&Inputs {
+            manifest: &manifest(""),
+            toolchain: None,
+            resolution: None,
+            cache: None,
+            workspace: None,
+        });
+        assert!(!without.contains("suites"), "{without}");
     }
 }

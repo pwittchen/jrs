@@ -1342,6 +1342,55 @@ fn delegate(
 
 // ---- test suites ------------------------------------------------------------
 
+/// A `Test` task over a source set of its own: the task's Gradle name, the
+/// suite it becomes, the source set, and the task's block.
+struct SuiteTask<'a> {
+    gradle: String,
+    name: String,
+    source_set: String,
+    block: &'a str,
+}
+
+fn suite_task(stmt: &Stmt) -> Option<SuiteTask<'_>> {
+    let (gradle, Ok(header)) = declaration(&stmt.head)? else {
+        return None;
+    };
+    if header.kind.as_deref() != Some("Test") {
+        return None;
+    }
+    let block = stmt.block.as_deref().unwrap_or_default();
+    let source_set = test_source_set(block)?;
+    let name = task_name(&gradle).ok()?;
+    let name = name
+        .strip_prefix("test-")
+        .map_or(name.clone(), str::to_string);
+    Some(SuiteTask {
+        gradle,
+        name,
+        source_set,
+        block,
+    })
+}
+
+/// The suites [`read_suites`] made, as their index in `out.test.suites`,
+/// each with the source set it runs: Gradle names that source set's own
+/// configurations after it, as `integrationImplementation`.
+pub(super) fn suite_source_sets(script: &str, out: &Manifest) -> Vec<(usize, String)> {
+    let mut seen: Vec<String> = Vec::new();
+    statements(script)
+        .iter()
+        .filter_map(suite_task)
+        .filter_map(|task| {
+            if seen.contains(&task.name) {
+                return None;
+            }
+            seen.push(task.name.clone());
+            let index = out.test.suites.iter().position(|s| s.name == task.name)?;
+            Some((index, task.source_set))
+        })
+        .collect()
+}
+
 /// `Test` tasks over a source set of their own (`testClassesDirs =
 /// sourceSets.e2e.output.classesDirs`) → `[test.suites.<name>]`. Returns the
 /// Gradle names of the tasks it translated, which the task pass then leaves
@@ -1359,22 +1408,15 @@ fn read_suites(top: &[Stmt], out: &mut Manifest, report: &mut Report) -> Vec<Str
 
     let mut translated = Vec::new();
     for stmt in top {
-        let Some((gradle, Ok(header))) = declaration(&stmt.head) else {
+        let Some(SuiteTask {
+            gradle,
+            name,
+            source_set,
+            block,
+        }) = suite_task(stmt)
+        else {
             continue;
         };
-        if header.kind.as_deref() != Some("Test") {
-            continue;
-        }
-        let block = stmt.block.as_deref().unwrap_or_default();
-        let Some(source_set) = test_source_set(block) else {
-            continue;
-        };
-        let Ok(name) = task_name(&gradle) else {
-            continue;
-        };
-        let name = name
-            .strip_prefix("test-")
-            .map_or(name.clone(), str::to_string);
         if out.test.suites.iter().any(|s| s.name == name) {
             report.skipped(format!(
                 "task `{gradle}` — its suite name `{name}` is taken by another task"
@@ -1405,6 +1447,8 @@ fn read_suites(top: &[Stmt], out: &mut Manifest, report: &mut Report) -> Vec<Str
             env: Vec::new(),
             retries: 0,
             forks: 0,
+            dependencies: Vec::new(),
+            modules: Vec::new(),
         });
         translated.push(gradle);
     }

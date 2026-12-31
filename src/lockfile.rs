@@ -15,7 +15,7 @@ use crate::error::{IoResultExt, JrsError, Result};
 use crate::manifest::{Dependency, Manifest};
 use crate::resolve::coord::{Coord, Ga};
 use crate::resolve::repo::sha256_hex;
-use crate::resolve::{Classpath, LocalJar, Resolution, ResolvedPackage};
+use crate::resolve::{Classpath, LocalJar, Resolution, ResolvedPackage, SuiteRoots};
 
 pub const LOCK_VERSION: u64 = 1;
 
@@ -37,6 +37,9 @@ pub struct Lockfile {
     pub manifest_checksum: String,
     pub roots: Vec<Ga>,
     pub test_roots: Vec<Ga>,
+    /// Each suite's own direct dependencies, as `suite-roots`: only a
+    /// lockfile of a project whose suites declare dependencies has the key.
+    pub suite_roots: Vec<SuiteRoots>,
     pub packages: Vec<ResolvedPackage>,
     /// Graphs jrs resolves for itself, each apart from the project's: the
     /// compilers of the project's other languages.
@@ -69,6 +72,7 @@ impl Lockfile {
             manifest_checksum: manifest_checksum(manifest),
             roots: resolution.roots.clone(),
             test_roots: resolution.test_roots.clone(),
+            suite_roots: resolution.suite_roots.clone(),
             packages: sorted(&resolution.packages),
             tools: Vec::new(),
             local: resolution
@@ -114,10 +118,7 @@ impl Lockfile {
             .map(|t| Resolution {
                 packages: t.packages.clone(),
                 roots: t.roots.clone(),
-                test_roots: Vec::new(),
-                warnings: Vec::new(),
-                downloaded: 0,
-                local: Vec::new(),
+                ..Resolution::default()
             })
     }
 
@@ -138,9 +139,9 @@ impl Lockfile {
             packages: self.packages.clone(),
             roots: self.roots.clone(),
             test_roots: self.test_roots.clone(),
-            warnings: Vec::new(),
-            downloaded: 0,
+            suite_roots: self.suite_roots.clone(),
             local: self.local.clone(),
+            ..Resolution::default()
         }
     }
 
@@ -252,6 +253,7 @@ impl Lockfile {
                 .to_string(),
             roots: read_gas(&table, "roots"),
             test_roots: read_gas(&table, "test-roots"),
+            suite_roots: read_suite_roots(&table),
             packages: read_packages(&table, path)?,
             tools,
             local: read_local(&table, path)?,
@@ -279,6 +281,14 @@ impl Lockfile {
         }
         let _ = writeln!(s, "roots = {}", render_gas(&self.roots));
         let _ = writeln!(s, "test-roots = {}", render_gas(&self.test_roots));
+        if !self.suite_roots.is_empty() {
+            let suites: Vec<String> = self
+                .suite_roots
+                .iter()
+                .map(|r| format!("{} = {}", r.suite, render_gas(&r.roots)))
+                .collect();
+            let _ = writeln!(s, "suite-roots = {{ {} }}", suites.join(", "));
+        }
 
         for p in &self.packages {
             render_package(&mut s, "package", p);
@@ -317,6 +327,9 @@ fn render_package(s: &mut String, header: &str, p: &ResolvedPackage) {
         let _ = writeln!(s, "classifier = \"{c}\"");
     }
     let _ = writeln!(s, "classpath = \"{}\"", p.classpath.as_str());
+    if !p.suites.is_empty() {
+        let _ = writeln!(s, "suites = {}", render_names(&p.suites));
+    }
     let _ = writeln!(s, "packaging = \"{}\"", p.packaging);
     let _ = writeln!(s, "depth = {}", p.depth);
     let _ = writeln!(s, "direct = {}", p.direct);
@@ -346,6 +359,9 @@ fn render_local(s: &mut String, l: &LocalJar) {
     let _ = writeln!(s, "name = \"{}\"", l.name);
     let _ = writeln!(s, "path = {}", toml::Value::String(l.path.clone()));
     let _ = writeln!(s, "classpath = \"{}\"", l.classpath.as_str());
+    if !l.suites.is_empty() {
+        let _ = writeln!(s, "suites = {}", render_names(&l.suites));
+    }
     if let Some(c) = &l.checksum {
         let _ = writeln!(s, "checksum = \"{c}\"");
     }
@@ -381,6 +397,7 @@ fn read_local(table: &toml::Table, path: &Path) -> Result<Vec<LocalJar>> {
                     .and_then(|v| v.as_str())
                     .unwrap_or("compile"),
             ),
+            suites: read_names(t, "suites"),
             checksum: t
                 .get("checksum")
                 .and_then(|v| v.as_str())
@@ -421,6 +438,41 @@ fn render_gas(gas: &[Ga]) -> String {
     format!("[{}]", items.join(", "))
 }
 
+/// Suite names, which are lowercase letters, digits and `-`: nothing a
+/// string needs escaped.
+fn render_names(names: &[String]) -> String {
+    let items: Vec<String> = names.iter().map(|n| format!("\"{n}\"")).collect();
+    format!("[{}]", items.join(", "))
+}
+
+fn read_names(table: &toml::Table, key: &str) -> Vec<String> {
+    table
+        .get(key)
+        .and_then(|v| v.as_array())
+        .map_or_default(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str())
+                .map(str::to_string)
+                .collect()
+        })
+}
+
+/// `suite-roots = { integration = ["g:a"] }`, in the order the file has it.
+fn read_suite_roots(table: &toml::Table) -> Vec<SuiteRoots> {
+    table
+        .get("suite-roots")
+        .and_then(|v| v.as_table())
+        .map_or_default(|suites| {
+            suites
+                .keys()
+                .map(|suite| SuiteRoots {
+                    suite: suite.clone(),
+                    roots: read_gas(suites, suite),
+                })
+                .collect()
+        })
+}
+
 fn read_package(value: &toml::Value, path: &Path) -> Result<ResolvedPackage> {
     let t = value.as_table().ok_or_else(|| {
         JrsError::resolve(format!("{}: [[package]] must be a table", path.display()))
@@ -447,6 +499,7 @@ fn read_package(value: &toml::Value, path: &Path) -> Result<ResolvedPackage> {
                 .and_then(|v| v.as_str())
                 .unwrap_or("compile"),
         ),
+        suites: read_names(t, "suites"),
         packaging: t
             .get("packaging")
             .and_then(|v| v.as_str())
@@ -509,6 +562,13 @@ pub fn manifest_checksum(manifest: &Manifest) -> String {
     }
     for d in &manifest.dev_dependencies {
         let _ = writeln!(canonical, "dev {}", line(d));
+    }
+    // A suite's own dependencies join the same graph. A manifest whose suites
+    // declare none adds nothing, so its lockfile still matches.
+    for suite in &manifest.test.suites {
+        for d in &suite.dependencies {
+            let _ = writeln!(canonical, "suite {} {}", suite.name, line(d));
+        }
     }
     // A managed version changes what the graph resolves to, wherever the
     // artifact turns up. A manifest without `[managed]` adds nothing.
@@ -612,6 +672,7 @@ mod tests {
         ResolvedPackage {
             coord: Coord::parse(gav).unwrap(),
             classpath,
+            suites: Vec::new(),
             packaging: "jar".into(),
             depth: if direct { 1 } else { 2 },
             direct,
@@ -632,6 +693,7 @@ mod tests {
             ],
             roots: vec![Ga::new("g", "a")],
             test_roots: vec![Ga::new("g", "junit")],
+            suite_roots: vec![],
             warnings: vec![],
             downloaded: 0,
             local: vec![],
@@ -932,6 +994,7 @@ mod tests {
             name: "driver".into(),
             path: "libs/driver.jar".into(),
             classpath: Classpath::Runtime,
+            suites: vec![],
             checksum: Some("sha256:abc".into()),
             jar: Some(PathBuf::from("/home/me/project/libs/driver.jar")),
         }];
@@ -967,6 +1030,108 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(err.contains("[[local]] is missing `path`"), "{err}");
+    }
+
+    #[test]
+    fn a_suites_packages_are_pinned_with_the_suites_that_reach_them() {
+        let m = manifest(
+            "[test.suites.integration]\ntest-dir='it'\n\
+             [test.suites.integration.dependencies]\n'g:lib'='1.0'\ndriver={path='libs/d.jar'}",
+        );
+        let mut r = resolution();
+        let mut lib = package("g:lib:1.0", true, Classpath::Suite);
+        lib.suites = vec!["integration".to_string()];
+        r.packages.push(lib);
+        r.suite_roots = vec![SuiteRoots {
+            suite: "integration".to_string(),
+            roots: vec![Ga::new("g", "lib")],
+        }];
+        r.local = vec![LocalJar {
+            name: "driver".into(),
+            path: "libs/d.jar".into(),
+            classpath: Classpath::Suite,
+            suites: vec!["integration".to_string()],
+            checksum: Some("sha256:abc".into()),
+            jar: None,
+        }];
+        let text = Lockfile::from_resolution(&m, &r).render();
+        assert!(
+            text.contains("version = 1\n"),
+            "no new lockfile version: {text}"
+        );
+        assert!(
+            text.contains(
+                "test-roots = [\"g:junit\"]\nsuite-roots = { integration = [\"g:lib\"] }\n"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains("artifact = \"lib\"\nversion = \"1.0\"\nclasspath = \"suite\"\nsuites = [\"integration\"]\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("name = \"driver\"\npath = \"libs/d.jar\"\nclasspath = \"suite\"\nsuites = [\"integration\"]\n"),
+            "{text}"
+        );
+
+        let again = Lockfile::parse(&text, Path::new("jrs.lock")).unwrap();
+        assert!(again.matches(&m));
+        assert_eq!(again.suite_roots, r.suite_roots);
+        let back = again.to_resolution();
+        assert_eq!(back.suite_roots, r.suite_roots);
+        let lib = back.get(&Ga::new("g", "lib")).unwrap();
+        assert_eq!(lib.classpath, Classpath::Suite);
+        assert_eq!(lib.suites, ["integration"]);
+        assert_eq!(back.local[0].classpath, Classpath::Suite);
+        assert_eq!(back.local[0].suites, ["integration"]);
+        let default = back.get(&Ga::new("g", "a")).unwrap();
+        assert!(
+            default.suites.is_empty(),
+            "only a suite's own packages name suites"
+        );
+
+        // Nothing about suites is written for a project that declares none.
+        let plain = Lockfile::from_resolution(&manifest(""), &resolution()).render();
+        assert!(!plain.contains("suite"), "{plain}");
+    }
+
+    #[test]
+    fn only_a_suites_own_dependencies_move_the_checksum() {
+        let none = manifest("[dependencies]\n'g:a'='1.0'");
+        let empty = manifest(
+            "[dependencies]\n'g:a'='1.0'\n[test.suites.it]\ntest-dir='it'\njvm-args=['-Dx=1']",
+        );
+        assert_eq!(
+            manifest_checksum(&none),
+            manifest_checksum(&empty),
+            "a suite without dependencies resolves nothing"
+        );
+        let with = |version: &str| {
+            manifest(&format!(
+                "[dependencies]\n'g:a'='1.0'\n[test.suites.it]\ntest-dir='it'\n\
+                 [test.suites.it.dependencies]\n'g:lib'='{version}'"
+            ))
+        };
+        assert_ne!(manifest_checksum(&none), manifest_checksum(&with("1.0")));
+        assert_ne!(
+            manifest_checksum(&with("1.0")),
+            manifest_checksum(&with("2.0"))
+        );
+        let elsewhere = manifest(
+            "[dependencies]\n'g:a'='1.0'\n[test.suites.other]\ntest-dir='it'\n\
+             [test.suites.other.dependencies]\n'g:lib'='1.0'",
+        );
+        assert_ne!(
+            manifest_checksum(&with("1.0")),
+            manifest_checksum(&elsewhere),
+            "which suite names a library is part of what was resolved"
+        );
+        let dev = manifest("[dependencies]\n'g:a'='1.0'\n[dev-dependencies]\n'g:lib'='1.0'");
+        assert_ne!(
+            manifest_checksum(&with("1.0")),
+            manifest_checksum(&dev),
+            "a suite's library is not a test dependency"
+        );
     }
 
     #[test]

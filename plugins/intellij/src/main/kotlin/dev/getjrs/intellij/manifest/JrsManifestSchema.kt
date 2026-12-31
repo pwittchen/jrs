@@ -21,7 +21,7 @@ object JrsManifestSchema {
         "jvm-args", "jacoco-version", "java-agents", "env", "retries", "forks", "coverage-minimum",
         "share-classes", "suites",
     )
-    private val SUITE_KEYS = listOf("test-dir", "test-resource-dir", "jvm-args", "env", "retries", "forks")
+    private val SUITE_KEYS = listOf("test-dir", "test-resource-dir", "jvm-args", "env", "retries", "forks", "dependencies")
     private val PACKAGE_KEYS = listOf("add-modules", "manifest", "native-image-args", "relocate")
     private val RESOURCES_KEYS = listOf("expand", "properties")
     private val OBFUSCATE_KEYS = listOf("version", "keep", "proguard-args")

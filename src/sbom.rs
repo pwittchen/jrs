@@ -226,6 +226,7 @@ mod tests {
         ResolvedPackage {
             coord: Coord::parse(gav).unwrap(),
             classpath: Classpath::Compile,
+            suites: Vec::new(),
             packaging: "jar".into(),
             depth: if direct { 1 } else { 2 },
             direct,
@@ -275,6 +276,7 @@ mod tests {
             name: "driver".into(),
             path: "libs/driver.jar".into(),
             classpath: Classpath::Compile,
+            suites: Vec::new(),
             checksum: Some("sha256:def".into()),
             jar: None,
         };

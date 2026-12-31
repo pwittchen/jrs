@@ -84,6 +84,11 @@ pub(super) struct Subproject<'a> {
 /// [`migrate`], for the root project (`None`) or one of a multi-project
 /// build's subprojects, whose `project(":x")` dependencies become module
 /// dependencies with the Gradle path as their `path`.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one pass per construct of the script, each needing what the passes \
+              before it read"
+)]
 pub(super) fn migrate_with(
     build_file: &Path,
     root: &Path,
@@ -150,6 +155,7 @@ pub(super) fn migrate_with(
         &mut out,
         &mut report,
         subproject.is_some(),
+        None,
     );
     // After them: `groovy` and `scala` take their library's version.
     read_library_languages(&plugins, &mut out, &mut report);
@@ -170,6 +176,14 @@ pub(super) fn migrate_with(
     let openapi_translated = openapi.is_some();
     let bridge = bridge(build_file, root, openapi, &paths);
     super::gradle_tasks::read(&script, bridge, &mut out, &mut report);
+    read_suite_dependencies(
+        &script,
+        &catalog,
+        &mut vars,
+        &mut out,
+        &mut report,
+        subproject.is_some(),
+    );
     let source_sets_read =
         super::gradle_generated::read_source_sets(&script, &paths, &mut out, &mut report);
     read_jacoco(&script, &plugins, &mut out, &mut report);
@@ -556,6 +570,40 @@ fn read_main_class(script: &str, out: &mut Manifest, report: &mut Report) {
     }
 }
 
+/// What each test suite's own source set declares, as Gradle's configurations
+/// named after it (`integrationImplementation`): the suite's own table, once
+/// the tasks have made the suites.
+fn read_suite_dependencies(
+    script: &str,
+    catalog: &Catalog,
+    vars: &mut Variables,
+    out: &mut Manifest,
+    report: &mut Report,
+    projects: bool,
+) {
+    let sets = super::gradle_tasks::suite_source_sets(script, out);
+    if sets.is_empty() {
+        return;
+    }
+    read_dependencies(script, catalog, vars, out, report, projects, Some(&sets));
+    // Tasks over one source set share its configurations.
+    for (index, set) in &sets {
+        let Some((first, _)) = sets.iter().find(|(_, s)| s == set) else {
+            continue;
+        };
+        if first != index {
+            let source = &out.test.suites[*first];
+            let (dependencies, modules) = (source.dependencies.clone(), source.modules.clone());
+            let suite = &mut out.test.suites[*index];
+            suite.dependencies = dependencies;
+            suite.modules = modules;
+        }
+    }
+}
+
+/// The `dependencies { }` block's declarations: the project's own, or with
+/// `suites` — each suite's index and source set — only the suites', in the
+/// configurations Gradle names after the source set.
 fn read_dependencies(
     script: &str,
     catalog: &Catalog,
@@ -563,6 +611,7 @@ fn read_dependencies(
     out: &mut Manifest,
     report: &mut Report,
     projects: bool,
+    suites: Option<&[(usize, String)]>,
 ) {
     // The declaration whose `{ exclude ... }` closure is still open, and how
     // deep inside it the scan is.
@@ -598,8 +647,11 @@ fn read_dependencies(
         let Some(config) = leading_word(trimmed) else {
             continue;
         };
-        let Some(target) = config_target(&config) else {
-            if REPORTED_CONFIGS.contains(&config.as_str()) {
+        let Some(target) = suites.map_or_else(
+            || config_target(&config),
+            |sets| suite_target(&config, sets),
+        ) else {
+            if suites.is_none() && REPORTED_CONFIGS.contains(&config.as_str()) {
                 report.skipped(format!(
                     "`{trimmed}` — the `{config}` configuration has no equivalent in jrs.toml"
                 ));
@@ -682,13 +734,17 @@ fn push_project(out: &mut Manifest, target: Target, declaration: &str) -> bool {
     let Some(path) = project_reference(declaration) else {
         return false;
     };
-    out.modules.push(manifest::ModuleDependency {
+    let module = manifest::ModuleDependency {
         name: String::new(),
         path,
         dev: target == Target::Test,
         compile_only: matches!(target, Target::CompileOnly | Target::Processor),
         runtime_only: target == Target::RuntimeOnly,
-    });
+    };
+    match target {
+        Target::Suite(index) => out.test.suites[index].modules.push(module),
+        _ => out.modules.push(module),
+    }
     true
 }
 
@@ -760,6 +816,23 @@ fn config_target(config: &str) -> Option<Target> {
     } else {
         None
     }
+}
+
+/// Where a dependency declared in a suite's own configuration goes:
+/// `integrationImplementation`, for the source set `integration`, is that
+/// suite's. A suite has one classpath, so its `compileOnly` and `runtimeOnly`
+/// are plain entries, as `test`'s are.
+fn suite_target(config: &str, suites: &[(usize, String)]) -> Option<Target> {
+    suites.iter().find_map(|(index, set)| {
+        let rest = config.strip_prefix(set.as_str())?;
+        let mut chars = rest.chars();
+        let first = chars.next().filter(char::is_ascii_uppercase)?;
+        let plain = format!("{}{}", first.to_ascii_lowercase(), chars.as_str());
+        [MAIN_CONFIGS, COMPILE_ONLY_CONFIGS, RUNTIME_ONLY_CONFIGS]
+            .iter()
+            .any(|configs| configs.contains(&plain.as_str()))
+            .then_some(Target::Suite(*index))
+    })
 }
 
 /// `libs.bundles.<name>` in `declaration`: push every library in the bundle,
@@ -925,11 +998,14 @@ enum Target {
     RuntimeOnly,
     Processor,
     Test,
+    /// The `dependencies` of the test suite at this index in `test.suites`.
+    Suite(usize),
 }
 
 fn table(out: &mut Manifest, target: Target) -> &mut Vec<Dependency> {
     match target {
         Target::Test => &mut out.dev_dependencies,
+        Target::Suite(index) => &mut out.test.suites[index].dependencies,
         _ => &mut out.dependencies,
     }
 }
@@ -949,6 +1025,14 @@ fn push(
 ) -> usize {
     dep.compile_only = matches!(target, Target::CompileOnly | Target::Processor);
     dep.runtime_only = target == Target::RuntimeOnly;
+    let in_suite = match target {
+        Target::Suite(index) => Some(format!(
+            "{config}, test suite `{}`",
+            out.test.suites[index].name
+        )),
+        _ => None,
+    };
+    let config = in_suite.as_deref().unwrap_or(config);
     let entries = table(out, target);
     if let Some(index) = entries.iter().position(|d| d.key() == dep.key()) {
         let existing = &mut entries[index];

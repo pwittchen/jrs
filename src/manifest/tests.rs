@@ -239,6 +239,144 @@ fn test_suites_parse_render_and_refuse_what_they_cannot_be() {
 }
 
 #[test]
+fn a_suite_has_a_dependency_table_of_its_own_and_it_renders_back() {
+    let m = parse(&format!(
+        "{DEMO}[managed]\n\"g:managed\" = \"3.0\"\n\n\
+         [dependencies]\n\"g:main\" = \"1.0\"\n\n\
+         [test.suites.integration]\ntest-dir = \"it/java\"\nforks = 2\n\n\
+         [test.suites.integration.dependencies]\n\
+         \"org.example:lib\" = \"1.0\"\n\
+         \"g:managed\" = {{}}\n\
+         \"g:natives:linux\" = {{ version = \"2.0\", exclusions = [\"g:noise\"] }}\n\
+         driver = {{ path = \"libs/driver.jar\" }}\n\
+         testing = {{ path = \"../../api/testing\" }}\n\n\
+         [test.suites.e2e]\ntest-dir = \"e2e/java\"\n"
+    ))
+    .unwrap();
+    assert!(m.warnings.is_empty(), "{:?}", m.warnings);
+
+    let it = m.test.suite("integration").unwrap();
+    let keys: Vec<String> = it.dependencies.iter().map(Dependency::key).collect();
+    assert_eq!(
+        keys,
+        ["org.example:lib", "g:managed", "g:natives:linux", "driver"]
+    );
+    assert!(it.dependencies[1].is_managed());
+    assert_eq!(it.dependencies[2].exclusions.len(), 1);
+    assert!(it.dependencies[3].is_local());
+    assert_eq!(it.modules.len(), 1);
+    assert_eq!(it.modules[0].name, "testing");
+    assert_eq!(it.modules[0].path, "../../api/testing");
+    assert!(
+        m.test.suite("e2e").unwrap().dependencies.is_empty(),
+        "a suite sees only its own table"
+    );
+    assert_eq!(
+        m.dependencies.len(),
+        1,
+        "a suite's libraries are not the project's"
+    );
+    assert!(m.dev_dependencies.is_empty());
+    assert!(
+        m.modules.is_empty(),
+        "a suite's members are on the suite, not on the manifest"
+    );
+    assert_eq!(m.module_dependencies().count(), 1);
+
+    let text = m.render(None);
+    assert!(
+        text.contains(
+            "\n[test.suites.integration]\ntest-dir = \"it/java\"\nforks = 2\n\n\
+             [test.suites.integration.dependencies]\n\
+             testing = { path = \"../../api/testing\" }\n\
+             \"org.example:lib\" = \"1.0\"\n\
+             \"g:managed\" = {}\n"
+        ),
+        "the table follows its suite's keys, members first: {text}"
+    );
+    assert!(
+        !text.contains("[test.suites.e2e.dependencies]"),
+        "a suite without dependencies writes no table: {text}"
+    );
+    let again = parse(&text).unwrap();
+    assert_eq!(again.test, m.test);
+    assert_eq!(again.render(None), text, "rendering is stable");
+}
+
+#[test]
+fn what_a_suites_dependency_table_cannot_hold_is_refused_by_key() {
+    let base = format!(
+        "{DEMO}[test.suites.e2e]\ntest-dir = \"e2e/java\"\n\n[test.suites.e2e.dependencies]\n"
+    );
+    let managed = "[managed]\n\"g:other\" = \"1\"\n\n";
+    for (body, expected) in [
+        (
+            "\"lib\" = \"1\"",
+            "dependency keys must be `group:artifact`",
+        ),
+        ("\"g:a\" = \"\"", "has an empty version"),
+        ("\"g:a\" = 1", "must be a version string or a table"),
+        (
+            "\"g:a\" = { version = \"1\", bogus = 1 }",
+            "unknown key `bogus`",
+        ),
+        (
+            "\"g:a:tests\" = \"1\"\n\"g:a\" = { version = \"1\", classifier = \"tests\" }",
+            "declares `g:a:tests` twice",
+        ),
+        (
+            "\"g:a\" = { version = \"1\", compile-only = true }",
+            "`test.suites.e2e.dependencies.\"g:a\"`: `compile-only` only means something in \
+             [dependencies]",
+        ),
+        (
+            "\"g:a\" = { version = \"1\", runtime-only = true }",
+            "`runtime-only` only means something in [dependencies]",
+        ),
+        (
+            "driver = { path = \"libs/d.jar\", compile-only = true }",
+            "`test.suites.e2e.dependencies.\"driver\"`: `compile-only`",
+        ),
+        (
+            "core = { path = \"../core\", runtime-only = true }",
+            "`test.suites.e2e.dependencies.\"core\"`: `runtime-only`",
+        ),
+        (
+            "core = { path = \"/abs/core\" }",
+            "must name a member's directory relative to this manifest's",
+        ),
+        (
+            "core = { path = \"../core\", version = \"1\" }",
+            "does not go with a member's `path`",
+        ),
+        (
+            "\"g:a\" = {}",
+            "`test.suites.e2e.dependencies.\"g:a\"` has no version, and there is no [managed] table",
+        ),
+    ] {
+        let err = parse(&format!("{base}{body}\n")).unwrap_err().to_string();
+        assert!(err.contains(expected), "{body}: {err}");
+    }
+    let err = parse(&format!(
+        "{managed}{DEMO}[test.suites.e2e]\ntest-dir = \"x\"\n\n\
+         [test.suites.e2e.dependencies]\n\"g:a\" = {{}}\n"
+    ))
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("[managed] does not name it"), "{err}");
+
+    let err = parse(&format!(
+        "{DEMO}[test.suites.e2e]\ntest-dir = \"x\"\ndependencies = \"g:a\"\n"
+    ))
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err.contains("`test.suites.e2e.dependencies` must be a table"),
+        "{err}"
+    );
+}
+
+#[test]
 fn resources_name_files_to_expand_and_their_properties() {
     let m = parse(&format!(
         "{DEMO}[resources]\nexpand = [\"application.yml\", \"config/**/*.properties\"]\n\

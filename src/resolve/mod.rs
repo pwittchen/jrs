@@ -48,6 +48,12 @@ pub enum Classpath {
     Runtime,
     /// Tests only.
     Test,
+    /// A test suite's only: reached from `[test.suites.<name>.dependencies]`
+    /// and nothing else, so on the classpath of the suites that name it
+    /// ([`ResolvedPackage::suites`]) and on neither the default tests' nor
+    /// another suite's. Every suite also has what the default tests have, so
+    /// `Test` and everything wider already holds what this holds.
+    Suite,
 }
 
 impl Classpath {
@@ -58,6 +64,7 @@ impl Classpath {
             Classpath::Provided => "provided",
             Classpath::Runtime => "runtime",
             Classpath::Test => "test",
+            Classpath::Suite => "suite",
         }
     }
 
@@ -65,6 +72,7 @@ impl Classpath {
     pub fn parse(s: &str) -> Classpath {
         match s {
             "test" => Classpath::Test,
+            "suite" => Classpath::Suite,
             "provided" => Classpath::Provided,
             "runtime" => Classpath::Runtime,
             _ => Classpath::Compile,
@@ -80,9 +88,16 @@ impl Classpath {
             | (_, Classpath::Compile)
             | (Classpath::Provided, Classpath::Runtime)
             | (Classpath::Runtime, Classpath::Provided) => Classpath::Compile,
-            (Classpath::Test, other) | (other, Classpath::Test) => other,
             (Classpath::Provided, Classpath::Provided) => Classpath::Provided,
             (Classpath::Runtime, Classpath::Runtime) => Classpath::Runtime,
+            // A suite's own is on one classpath less than the default tests',
+            // and those on one less than any other: each gives way to what is
+            // wider.
+            (Classpath::Suite, Classpath::Suite) => Classpath::Suite,
+            (Classpath::Test, Classpath::Test | Classpath::Suite)
+            | (Classpath::Suite, Classpath::Test) => Classpath::Test,
+            (Classpath::Suite | Classpath::Test, wider)
+            | (wider, Classpath::Suite | Classpath::Test) => wider,
         }
     }
 
@@ -98,6 +113,36 @@ impl Classpath {
     pub fn runs(self) -> bool {
         matches!(self, Classpath::Compile | Classpath::Runtime)
     }
+
+    /// On the classpath the default tests compile and run against: all but a
+    /// suite's own.
+    #[must_use]
+    pub fn tests(self) -> bool {
+        self != Classpath::Suite
+    }
+}
+
+/// [`Classpath::join`] for a package that also records which suites reach it:
+/// while the result is `Suite`, the suites of both; anything wider is on
+/// every suite's classpath already, and names none.
+pub fn join_scope(
+    classpath: &mut Classpath,
+    suites: &mut Vec<String>,
+    other: Classpath,
+    other_suites: &[String],
+) {
+    let joined = classpath.join(other);
+    if joined == Classpath::Suite {
+        for suite in other_suites {
+            if !suites.contains(suite) {
+                suites.push(suite.clone());
+            }
+        }
+        suites.sort();
+    } else {
+        suites.clear();
+    }
+    *classpath = joined;
 }
 
 /// A jar the manifest names by `path` rather than by coordinate
@@ -111,6 +156,9 @@ pub struct LocalJar {
     /// Relative to the project root, `/`-separated, as the manifest writes it.
     pub path: String,
     pub classpath: Classpath,
+    /// The suites whose classpath it is on, when `classpath` is
+    /// [`Classpath::Suite`]; empty otherwise.
+    pub suites: Vec<String>,
     /// `sha256:<hex>`, once the file has been read or the lockfile pinned it.
     pub checksum: Option<String>,
     /// Filled in by [`attach_local`].
@@ -121,6 +169,10 @@ pub struct LocalJar {
 pub struct ResolvedPackage {
     pub coord: Coord,
     pub classpath: Classpath,
+    /// The suites whose classpath it is on, when `classpath` is
+    /// [`Classpath::Suite`]; empty otherwise, since a package on the default
+    /// tests' classpath is on every suite's.
+    pub suites: Vec<String>,
     /// `jar` for ordinary artifacts; `pom` for aggregates and BOMs, which
     /// contribute dependencies but no file to a classpath.
     pub packaging: String,
@@ -148,16 +200,27 @@ impl ResolvedPackage {
     }
 }
 
+/// What one suite's own `[test.suites.<name>.dependencies]` declare: its
+/// libraries, in declaration order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SuiteRoots {
+    pub suite: String,
+    pub roots: Vec<Ga>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Resolution {
     pub packages: Vec<ResolvedPackage>,
     /// Direct dependencies in declaration order — the head of the classpath.
     pub roots: Vec<Ga>,
     pub test_roots: Vec<Ga>,
+    /// Each suite's direct dependencies, for the suites that declare any, in
+    /// the order the suites are declared.
+    pub suite_roots: Vec<SuiteRoots>,
     pub warnings: Vec<String>,
     pub downloaded: u64,
     /// The manifest's local jars, in declaration order: `[dependencies]`
-    /// first, then `[dev-dependencies]`.
+    /// first, then `[dev-dependencies]`, then each suite's.
     pub local: Vec<LocalJar>,
 }
 
@@ -174,28 +237,40 @@ impl Resolution {
     ///
     /// `Compile` (or `Provided`) is what the main sources compile against, so
     /// it includes `compile-only` jars and leaves `runtime-only` ones out;
-    /// `Test` is everything; `Runtime` is [`Resolution::runtime_classpath`].
+    /// `Test` is everything the default tests see, which is all but what only
+    /// a suite names; `Runtime` is [`Resolution::runtime_classpath`]; and
+    /// `Suite` is every jar there is, the suites' own included.
+    /// [`Resolution::suite_classpath`] is one suite's.
     #[must_use]
     pub fn classpath(&self, which: Classpath) -> Vec<PathBuf> {
         match which {
-            Classpath::Test => self.ordered(|_| true),
+            Classpath::Test => self.ordered(|c, _| c.tests()),
+            Classpath::Suite => self.ordered(|_, _| true),
             Classpath::Runtime => self.runtime_classpath(),
-            Classpath::Compile | Classpath::Provided => self.ordered(Classpath::compiles),
+            Classpath::Compile | Classpath::Provided => self.ordered(|c, _| c.compiles()),
         }
+    }
+
+    /// Jars for the test JVM and `javac` of the suite `name`: what the default
+    /// tests have, and the suite's own libraries and what they bring in, and
+    /// no other suite's.
+    #[must_use]
+    pub fn suite_classpath(&self, name: &str) -> Vec<PathBuf> {
+        self.ordered(|c, suites| c.tests() || suites.iter().any(|s| s == name))
     }
 
     /// Jars for `java -cp` and for packaging: everything that runs, which is
     /// the compile classpath without `compile-only` and with `runtime-only`.
     #[must_use]
     pub fn runtime_classpath(&self) -> Vec<PathBuf> {
-        self.ordered(Classpath::runs)
+        self.ordered(|c, _| c.runs())
     }
 
-    fn ordered(&self, include: impl Fn(Classpath) -> bool) -> Vec<PathBuf> {
+    fn ordered(&self, include: impl Fn(Classpath, &[String]) -> bool) -> Vec<PathBuf> {
         let mut direct: Vec<&ResolvedPackage> = Vec::new();
         let mut transitive: Vec<&ResolvedPackage> = Vec::new();
         for p in &self.packages {
-            if !include(p.classpath) || p.jar.is_none() {
+            if !include(p.classpath, &p.suites) || p.jar.is_none() {
                 continue;
             }
             if p.direct {
@@ -209,7 +284,7 @@ impl Resolution {
         let mut local: Vec<&LocalJar> = self
             .local
             .iter()
-            .filter(|l| include(l.classpath) && l.jar.is_some())
+            .filter(|l| include(l.classpath, &l.suites) && l.jar.is_some())
             .collect();
         local.sort_by(|a, b| a.name.cmp(&b.name));
         direct
@@ -241,6 +316,8 @@ impl Resolution {
 struct Pending {
     coord: Coord,
     classpath: Classpath,
+    /// The suites that reach it, while `classpath` is `Suite`.
+    suites: Vec<String>,
     depth: usize,
     /// Exclusions inherited from every ancestor edge, plus this edge's own.
     exclusions: Vec<Ga>,
@@ -253,6 +330,7 @@ struct Selected {
     coord: Coord,
     depth: usize,
     classpath: Classpath,
+    suites: Vec<String>,
     direct: bool,
     mediated: bool,
 }
@@ -337,7 +415,11 @@ fn resolve_walking(
     // The runtime libraries the manifest's languages imply are resolved as
     // direct dependencies, declared last.
     let dependencies = manifest.effective_dependencies();
-    for dep in dependencies.iter().chain(&manifest.dev_dependencies) {
+    for dep in dependencies
+        .iter()
+        .chain(&manifest.dev_dependencies)
+        .chain(manifest.test.suites.iter().flat_map(|s| &s.dependencies))
+    {
         if !dep.is_local() && !dep.is_managed() && is_range(&dep.version) {
             return Err(JrsError::resolve(format!(
                 "`{}` asks for the version range `{}`\n\n\
@@ -367,6 +449,7 @@ fn resolve_walking(
         &managed,
         "dev-dependencies",
     )?;
+    let suites = suite_dependencies(manifest, &managed)?;
 
     let mut selected: HashMap<Ga, Selected> = HashMap::new();
     let mut edges: HashMap<Ga, Vec<Ga>> = HashMap::new();
@@ -377,6 +460,10 @@ fn resolve_walking(
     // The highest version each package is asked for, for highest-wins.
     let mut highest: HashMap<Ga, String> = HashMap::new();
     let mut level: Vec<Pending> = seed(&dependencies, &dev_dependencies, &managed);
+    // What the suites' own dependencies ask for is walked once everything the
+    // main sources and the default tests need is settled, so a suite can add
+    // libraries but never change the version of one they use.
+    let mut suite_level: Vec<Pending> = suite_seed(&suites, &managed);
 
     let root_ga =
         |d: &Dependency| Ga::new(&d.group, &d.artifact).with_classifier(d.classifier.clone());
@@ -390,8 +477,23 @@ fn resolve_walking(
         .filter(|d| !d.is_local())
         .map(root_ga)
         .collect();
+    let suite_roots: Vec<SuiteRoots> = suites
+        .iter()
+        .map(|(name, dependencies)| SuiteRoots {
+            suite: name.clone(),
+            roots: dependencies
+                .iter()
+                .filter(|d| !d.is_local())
+                .map(root_ga)
+                .collect(),
+        })
+        .filter(|s| !s.roots.is_empty())
+        .collect();
 
     let mut depth = 1;
+    if level.is_empty() {
+        level = std::mem::take(&mut suite_level);
+    }
     while !level.is_empty() {
         // Mediate this level against what is already selected. A `ga` first seen
         // at a shallower depth keeps its version; within a level, the earlier
@@ -424,9 +526,13 @@ fn resolve_walking(
                 if kept.len() < before.len() {
                     before.clone_from(&kept);
                     let existing = &selected[&ga];
+                    let mut classpath = existing.classpath;
+                    let mut suites = existing.suites.clone();
+                    join_scope(&mut classpath, &mut suites, item.classpath, &item.suites);
                     rewalk.push(Pending {
                         coord: existing.coord.clone(),
-                        classpath: existing.classpath.join(item.classpath),
+                        classpath,
+                        suites,
                         depth: existing.depth,
                         exclusions: kept,
                         parent: None,
@@ -439,19 +545,44 @@ fn resolve_walking(
                     != std::cmp::Ordering::Equal;
                 if differs {
                     existing.mediated = true;
-                    ctx.warn(format!(
-                        "`{ga}` is requested at both {} and {}; nearest-wins picked {} \
-                         (depth {})",
-                        existing.coord.version,
-                        item.coord.version,
-                        existing.coord.version,
-                        existing.depth
-                    ));
+                    ctx.warn(
+                        if item.classpath == Classpath::Suite
+                            && existing.classpath != Classpath::Suite
+                        {
+                            format!(
+                                "`{ga}` is requested at {} by {}, but the main sources and the \
+                                 default tests resolve it at {}, which a suite's dependencies \
+                                 never change; the suite gets {}",
+                                item.coord.version,
+                                suite_names(&item.suites),
+                                existing.coord.version,
+                                existing.coord.version
+                            )
+                        } else {
+                            format!(
+                                "`{ga}` is requested at both {} and {}; nearest-wins picked {} \
+                                 (depth {})",
+                                existing.coord.version,
+                                item.coord.version,
+                                existing.coord.version,
+                                existing.depth
+                            )
+                        },
+                    );
                 }
                 // A package reached from the compile graph must end up on the
                 // compile classpath even if a test path found it first.
-                existing.classpath = existing.classpath.join(item.classpath);
-                existing.direct |= item.depth == 1;
+                join_scope(
+                    &mut existing.classpath,
+                    &mut existing.suites,
+                    item.classpath,
+                    &item.suites,
+                );
+                // A suite naming what the default graph reaches deeper does
+                // not make it a direct dependency there.
+                existing.direct |= item.depth == 1
+                    && (item.classpath != Classpath::Suite
+                        || existing.classpath == Classpath::Suite);
             } else {
                 selected.insert(
                     ga.clone(),
@@ -459,6 +590,7 @@ fn resolve_walking(
                         coord: item.coord.clone(),
                         depth: item.depth,
                         classpath: item.classpath,
+                        suites: item.suites.clone(),
                         direct: item.depth == 1,
                         mediated: false,
                     },
@@ -510,6 +642,7 @@ fn resolve_walking(
                 next.push(Pending {
                     coord: child,
                     classpath: parent.classpath,
+                    suites: parent.suites.clone(),
                     depth: depth + 1,
                     exclusions: {
                         let mut ex = parent.exclusions.clone();
@@ -525,6 +658,10 @@ fn resolve_walking(
 
         level = next;
         depth += 1;
+        if level.is_empty() && !suite_level.is_empty() {
+            level = std::mem::take(&mut suite_level);
+            depth = 1;
+        }
         if depth > 64 {
             return Err(JrsError::resolve(
                 "dependency graph is more than 64 levels deep; refusing to continue",
@@ -539,14 +676,17 @@ fn resolve_walking(
     loop {
         let mut changed = false;
         for (parent, children) in &edges {
-            let Some(widest) = selected.get(parent).map(|s| s.classpath) else {
+            let Some((widest, suites)) = selected
+                .get(parent)
+                .map(|s| (s.classpath, s.suites.clone()))
+            else {
                 continue;
             };
             for child in children {
                 if let Some(c) = selected.get_mut(child) {
-                    let joined = c.classpath.join(widest);
-                    if joined != c.classpath {
-                        c.classpath = joined;
+                    let (before, held) = (c.classpath, c.suites.len());
+                    join_scope(&mut c.classpath, &mut c.suites, widest, &suites);
+                    if c.classpath != before || c.suites.len() != held {
                         changed = true;
                     }
                 }
@@ -585,6 +725,7 @@ fn resolve_walking(
             managed: managed.get(&ga.group, &ga.artifact) == Some(s.coord.version.as_str()),
             coord: s.coord,
             classpath: s.classpath,
+            suites: s.suites,
             depth: s.depth,
             direct: s.direct,
             jar: None,
@@ -598,6 +739,7 @@ fn resolve_walking(
         packages,
         roots,
         test_roots,
+        suite_roots,
         warnings: ctx.warnings.into_inner().unwrap(),
         downloaded: 0,
         local: local_jars(manifest),
@@ -607,11 +749,14 @@ fn resolve_walking(
 }
 
 /// The manifest's local jars, not yet read: `[dependencies]` in declaration
-/// order, then `[dev-dependencies]`.
+/// order, then `[dev-dependencies]`, then each suite's, which one already
+/// named at that path is not added again but also put on that suite's
+/// classpath.
 fn local_jars(manifest: &Manifest) -> Vec<LocalJar> {
     let main = manifest.dependencies.iter().map(|d| (d, false));
     let dev = manifest.dev_dependencies.iter().map(|d| (d, true));
-    main.chain(dev)
+    let mut jars: Vec<LocalJar> = main
+        .chain(dev)
         .filter_map(|(d, dev)| {
             let path = d.path.clone()?;
             let classpath = if dev {
@@ -627,11 +772,69 @@ fn local_jars(manifest: &Manifest) -> Vec<LocalJar> {
                 name: d.artifact.clone(),
                 path,
                 classpath,
+                suites: Vec::new(),
                 checksum: None,
                 jar: None,
             })
         })
+        .collect();
+    for suite in &manifest.test.suites {
+        let named = std::slice::from_ref(&suite.name);
+        for d in &suite.dependencies {
+            let Some(path) = d.path.clone() else {
+                continue;
+            };
+            match jars
+                .iter_mut()
+                .find(|l| l.name == d.artifact && l.path == path)
+            {
+                Some(seen) => {
+                    join_scope(
+                        &mut seen.classpath,
+                        &mut seen.suites,
+                        Classpath::Suite,
+                        named,
+                    );
+                }
+                None => jars.push(LocalJar {
+                    name: d.artifact.clone(),
+                    path,
+                    classpath: Classpath::Suite,
+                    suites: named.to_vec(),
+                    checksum: None,
+                    jar: None,
+                }),
+            }
+        }
+    }
+    jars
+}
+
+/// Each suite's own dependencies, with the versions `[managed]` decides,
+/// for the suites that have any, in the order the suites are declared.
+fn suite_dependencies(
+    manifest: &Manifest,
+    managed: &ManagedVersions,
+) -> Result<Vec<(String, Vec<Dependency>)>> {
+    manifest
+        .test
+        .suites
+        .iter()
+        .filter(|s| !s.dependencies.is_empty())
+        .map(|s| {
+            let dependencies =
+                with_managed_versions(s.dependencies.clone(), managed, &s.dependencies_section())?;
+            Ok((s.name.clone(), dependencies))
+        })
         .collect()
+}
+
+/// How a message names the suites that reach a package: "test suite" and its
+/// name, or "test suites" and their names, each in backticks.
+fn suite_names(suites: &[String]) -> String {
+    let names: Vec<String> = suites.iter().map(|s| format!("`{s}`")).collect();
+    let plural = if names.len() == 1 { "" } else { "s" };
+    format!("test suite{plural} {}", names.join(", "))
 }
 
 /// The versions `[managed]` decides (SPEC §8.9): its own entries first, then
@@ -809,42 +1012,64 @@ pub fn resolve_tool_dependencies(
     resolve(&manifest, fetcher, jobs)
 }
 
+/// A declared dependency as the walk's first level has it.
+fn root(
+    d: &Dependency,
+    classpath: Classpath,
+    suites: Vec<String>,
+    managed: &ManagedVersions,
+) -> Pending {
+    Pending {
+        coord: Coord::new(&d.group, &d.artifact, &d.version).with_classifier(d.classifier.clone()),
+        classpath: if d.compile_only {
+            Classpath::Provided
+        } else if d.runtime_only {
+            Classpath::Runtime
+        } else {
+            classpath
+        },
+        suites,
+        depth: 1,
+        exclusions: d
+            .exclusions
+            .iter()
+            .map(|e| Ga::new(&e.group, &e.artifact))
+            .chain(managed.exclusions(&d.group, &d.artifact).iter().cloned())
+            .collect(),
+        parent: None,
+        pom_only: false,
+    }
+}
+
 fn seed(
     dependencies: &[Dependency],
     dev_dependencies: &[Dependency],
     managed: &ManagedVersions,
 ) -> Vec<Pending> {
-    let mut out = Vec::new();
-    let mut push = |d: &Dependency, classpath: Classpath| {
-        out.push(Pending {
-            coord: Coord::new(&d.group, &d.artifact, &d.version)
-                .with_classifier(d.classifier.clone()),
-            classpath: if d.compile_only {
-                Classpath::Provided
-            } else if d.runtime_only {
-                Classpath::Runtime
-            } else {
-                classpath
-            },
-            depth: 1,
-            exclusions: d
-                .exclusions
-                .iter()
-                .map(|e| Ga::new(&e.group, &e.artifact))
-                .chain(managed.exclusions(&d.group, &d.artifact).iter().cloned())
-                .collect(),
-            parent: None,
-            pom_only: false,
-        });
-    };
     // A local jar has no coordinate to walk; `local_jars` takes it instead.
-    for d in dependencies.iter().filter(|d| !d.is_local()) {
-        push(d, Classpath::Compile);
-    }
-    for d in dev_dependencies.iter().filter(|d| !d.is_local()) {
-        push(d, Classpath::Test);
-    }
-    out
+    let mains = dependencies
+        .iter()
+        .filter(|d| !d.is_local())
+        .map(|d| root(d, Classpath::Compile, Vec::new(), managed));
+    let tests = dev_dependencies
+        .iter()
+        .filter(|d| !d.is_local())
+        .map(|d| root(d, Classpath::Test, Vec::new(), managed));
+    mains.chain(tests).collect()
+}
+
+/// The suites' own libraries as a walk's level, suite by suite in the order
+/// they are declared, each suite's in its own.
+fn suite_seed(suites: &[(String, Vec<Dependency>)], managed: &ManagedVersions) -> Vec<Pending> {
+    suites
+        .iter()
+        .flat_map(|(name, dependencies)| {
+            dependencies
+                .iter()
+                .filter(|d| !d.is_local())
+                .map(|d| root(d, Classpath::Suite, vec![name.clone()], managed))
+        })
+        .collect()
 }
 
 /// Decide whether a child dependency is walked at all (SPEC §8.2 step 4), and
@@ -2099,6 +2324,328 @@ mod tests {
         assert!(!Runtime.compiles() && !Test.compiles());
         assert!(Compile.runs() && Runtime.runs());
         assert!(!Provided.runs() && !Test.runs());
+    }
+
+    fn jar_names(jars: Vec<PathBuf>) -> Vec<String> {
+        jars.iter()
+            .map(|j| j.file_name().unwrap().to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn a_suite_is_the_narrowest_place_a_package_is_needed() {
+        use Classpath::{Compile, Provided, Runtime, Suite, Test};
+        for a in [Compile, Provided, Runtime, Test] {
+            assert_eq!(
+                Suite.join(a),
+                a,
+                "every suite has what the default tests have"
+            );
+            assert_eq!(a.join(Suite), a);
+            assert!(a.tests());
+        }
+        assert_eq!(Suite.join(Suite), Suite);
+        assert_eq!(Classpath::parse(Suite.as_str()), Suite);
+        assert!(!Suite.compiles() && !Suite.runs() && !Suite.tests());
+
+        let names = |v: &[&str]| v.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let (mut classpath, mut suites) = (Suite, names(&["b"]));
+        join_scope(&mut classpath, &mut suites, Suite, &names(&["c", "a", "b"]));
+        assert_eq!((classpath, &suites), (Suite, &names(&["a", "b", "c"])));
+        join_scope(&mut classpath, &mut suites, Test, &[]);
+        assert_eq!(
+            (classpath, &suites),
+            (Test, &Vec::new()),
+            "a wider place already is every suite's"
+        );
+    }
+
+    #[test]
+    fn a_suites_libraries_are_on_its_classpath_and_nobody_elses() {
+        let repo = Repo::new("suites");
+        repo.publish("g:main:1.0", "");
+        repo.publish("g:testing:1.0", &dep(&d("g:testing-core:1.0", "")));
+        repo.publish("g:testing-core:1.0", "");
+        repo.publish("g:driver:1.0", &dep(&d("g:driver-core:1.0", "")));
+        repo.publish("g:driver-core:1.0", "");
+        repo.publish("g:browser:1.0", "");
+
+        let m = repo.manifest(
+            "[dependencies]\n'g:main'='1.0'\n\
+             [dev-dependencies]\n'g:testing'='1.0'\n\
+             [test.suites.integration]\ntest-dir='it'\n\
+             [test.suites.integration.dependencies]\n'g:driver'='1.0'\n\
+             [test.suites.e2e]\ntest-dir='e2e'\n\
+             [test.suites.e2e.dependencies]\n'g:browser'='1.0'\n\
+             [test.suites.smoke]\ntest-dir='smoke'",
+        );
+        let mut r = resolve(&m, &repo.fetcher(), 4).unwrap();
+        fetch_jars(&mut r, &repo.fetcher(), 4).unwrap();
+
+        let of = |a: &str| r.get(&Ga::new("g", a)).unwrap();
+        assert_eq!(of("main").classpath, Classpath::Compile);
+        assert_eq!(of("testing-core").classpath, Classpath::Test);
+        for a in ["driver", "driver-core"] {
+            assert_eq!(of(a).classpath, Classpath::Suite, "{a}");
+            assert_eq!(of(a).suites, ["integration"], "{a}");
+        }
+        assert_eq!(of("browser").suites, ["e2e"]);
+        assert!(of("driver").direct && !of("driver-core").direct);
+        assert!(of("main").suites.is_empty() && of("testing").suites.is_empty());
+        assert_eq!(
+            r.suite_roots,
+            vec![
+                SuiteRoots {
+                    suite: "integration".into(),
+                    roots: vec![Ga::new("g", "driver")]
+                },
+                SuiteRoots {
+                    suite: "e2e".into(),
+                    roots: vec![Ga::new("g", "browser")]
+                },
+            ],
+            "only the suites that declare libraries, in declaration order"
+        );
+        assert_eq!(r.roots, vec![Ga::new("g", "main")]);
+        assert_eq!(r.test_roots, vec![Ga::new("g", "testing")]);
+
+        assert_eq!(
+            jar_names(r.suite_classpath("integration")),
+            [
+                "driver-1.0.jar",
+                "main-1.0.jar",
+                "testing-1.0.jar",
+                "driver-core-1.0.jar",
+                "testing-core-1.0.jar"
+            ],
+            "the default tests' jars and the suite's own, direct ones first"
+        );
+        assert_eq!(
+            jar_names(r.suite_classpath("e2e")),
+            [
+                "browser-1.0.jar",
+                "main-1.0.jar",
+                "testing-1.0.jar",
+                "testing-core-1.0.jar"
+            ]
+        );
+        let default = ["main-1.0.jar", "testing-1.0.jar", "testing-core-1.0.jar"];
+        assert_eq!(jar_names(r.suite_classpath("smoke")), default);
+        assert_eq!(jar_names(r.classpath(Classpath::Test)), default);
+        assert_eq!(jar_names(r.classpath(Classpath::Compile)), ["main-1.0.jar"]);
+        assert_eq!(jar_names(r.runtime_classpath()), ["main-1.0.jar"]);
+        assert_eq!(r.runtime_packages().count(), 1);
+        assert_eq!(
+            r.classpath(Classpath::Suite).len(),
+            6,
+            "`Suite` asks for every jar, every suite's included"
+        );
+    }
+
+    #[test]
+    fn a_project_whose_only_dependencies_are_a_suites_still_resolves_them() {
+        let repo = Repo::new("suite-only");
+        repo.publish("g:driver:1.0", &dep(&d("g:driver-core:1.0", "")));
+        repo.publish("g:driver-core:1.0", "");
+
+        let m = repo.manifest(
+            "[test.suites.it]\ntest-dir='it'\n[test.suites.it.dependencies]\n'g:driver'='1.0'",
+        );
+        let r = resolve(&m, &repo.fetcher(), 4).unwrap();
+        assert_eq!(names(&r), ["g:driver-core:1.0", "g:driver:1.0"]);
+        assert!(r.roots.is_empty() && r.test_roots.is_empty());
+        assert_eq!(r.get(&Ga::new("g", "driver")).unwrap().depth, 1);
+        assert_eq!(r.get(&Ga::new("g", "driver-core")).unwrap().depth, 2);
+    }
+
+    #[test]
+    fn what_the_default_graph_settled_a_suite_cannot_change() {
+        let repo = Repo::new("suite-layered");
+        // The default tests reach shared:1.0 two levels down; the suite names
+        // shared:2.0 itself, one level down, which nearest-wins alone would
+        // take. A suite adds libraries; it does not move what the tests run on.
+        repo.publish("g:testing:1.0", &dep(&d("g:shared:1.0", "")));
+        repo.publish("g:driver:1.0", &dep(&d("g:common:1.0", "")));
+        repo.publish("g:common:1.0", "");
+        repo.publish("g:shared:1.0", "");
+        repo.publish("g:shared:2.0", "");
+        repo.publish("g:testing-common:1.0", &dep(&d("g:common:1.0", "")));
+
+        let m = repo.manifest(
+            "[dev-dependencies]\n'g:testing'='1.0'\n'g:testing-common'='1.0'\n\
+             [test.suites.it]\ntest-dir='it'\n\
+             [test.suites.it.dependencies]\n'g:shared'='2.0'\n'g:driver'='1.0'",
+        );
+        let mut r = resolve(&m, &repo.fetcher(), 4).unwrap();
+        fetch_jars(&mut r, &repo.fetcher(), 4).unwrap();
+
+        let shared = r.get(&Ga::new("g", "shared")).unwrap();
+        assert_eq!(shared.coord.version, "1.0");
+        assert_eq!(shared.classpath, Classpath::Test);
+        assert!(shared.suites.is_empty() && shared.mediated && !shared.direct);
+        assert_eq!(
+            r.warnings,
+            [
+                "`g:shared` is requested at 2.0 by test suite `it`, but the main sources and the \
+                 default tests resolve it at 1.0, which a suite's dependencies never change; \
+                 the suite gets 1.0"
+            ]
+        );
+        let common = r.get(&Ga::new("g", "common")).unwrap();
+        assert!(
+            common.classpath == Classpath::Test && common.suites.is_empty(),
+            "a library the default tests need too is not the suite's alone"
+        );
+        assert_eq!(
+            jar_names(r.suite_classpath("it")),
+            [
+                "driver-1.0.jar",
+                "testing-1.0.jar",
+                "testing-common-1.0.jar",
+                "common-1.0.jar",
+                "shared-1.0.jar"
+            ]
+        );
+        assert!(!jar_names(r.classpath(Classpath::Suite)).contains(&"shared-2.0.jar".to_string()));
+
+        // A declared dependency of the main sources holds the same way.
+        let m = repo.manifest(
+            "[dependencies]\n'g:shared'='1.0'\n\
+             [test.suites.it]\ntest-dir='it'\n\
+             [test.suites.it.dependencies]\n'g:shared'='2.0'",
+        );
+        let r = resolve(&m, &repo.fetcher(), 4).unwrap();
+        let shared = r.get(&Ga::new("g", "shared")).unwrap();
+        assert_eq!(shared.coord.version, "1.0");
+        assert_eq!(shared.classpath, Classpath::Compile);
+        assert!(shared.direct);
+        assert_eq!(r.warnings.len(), 1, "{:?}", r.warnings);
+    }
+
+    #[test]
+    fn suites_that_disagree_take_the_nearest_and_the_earlier_declared() {
+        let repo = Repo::new("suite-ties");
+        repo.publish("g:lib:1.0", &dep(&d("g:x:2.0", "")));
+        repo.publish("g:x:1.0", "");
+        repo.publish("g:x:2.0", "");
+        repo.publish("g:x:3.0", "");
+
+        // a names x itself; b gets it through lib, one level further.
+        let m = repo.manifest(
+            "[test.suites.a]\ntest-dir='a'\n[test.suites.a.dependencies]\n'g:x'='1.0'\n\
+             [test.suites.b]\ntest-dir='b'\n[test.suites.b.dependencies]\n'g:lib'='1.0'",
+        );
+        let r = resolve(&m, &repo.fetcher(), 4).unwrap();
+        let x = r.get(&Ga::new("g", "x")).unwrap();
+        assert_eq!(x.coord.version, "1.0");
+        assert_eq!(
+            x.suites,
+            ["a", "b"],
+            "b is handed the version a's request settled"
+        );
+        assert!(x.direct, "a names it");
+        assert!(
+            r.warnings
+                .iter()
+                .any(|w| w.contains("`g:x` is requested at both 1.0 and 2.0")),
+            "{:?}",
+            r.warnings
+        );
+
+        // At the same depth, the suite declared first wins.
+        let m = repo.manifest(
+            "[test.suites.b]\ntest-dir='b'\n[test.suites.b.dependencies]\n'g:x'='3.0'\n\
+             [test.suites.a]\ntest-dir='a'\n[test.suites.a.dependencies]\n'g:x'='1.0'",
+        );
+        let r = resolve(&m, &repo.fetcher(), 4).unwrap();
+        let x = r.get(&Ga::new("g", "x")).unwrap();
+        assert_eq!(x.coord.version, "3.0");
+        assert_eq!(x.suites, ["a", "b"]);
+    }
+
+    #[test]
+    fn a_suites_versionless_library_takes_its_managed_version() {
+        let repo = Repo::new("suite-managed");
+        repo.publish("g:lib:3.0", "");
+        repo.publish("g:lib:1.0", "");
+
+        let m = repo.manifest(
+            "[managed]\n'g:lib'='3.0'\n\
+             [test.suites.it]\ntest-dir='it'\n[test.suites.it.dependencies]\n'g:lib'={}",
+        );
+        let r = resolve(&m, &repo.fetcher(), 4).unwrap();
+        let lib = r.get(&Ga::new("g", "lib")).unwrap();
+        assert_eq!(lib.coord.version, "3.0");
+        assert!(lib.managed);
+        assert_eq!(lib.suites, ["it"]);
+
+        let m = repo.manifest(
+            "[test.suites.it]\ntest-dir='it'\n[test.suites.it.dependencies]\n'g:lib'='[1.0,2.0)'",
+        );
+        let err = resolve(&m, &repo.fetcher(), 4).unwrap_err().to_string();
+        assert!(err.contains("`g:lib` asks for the version range"), "{err}");
+    }
+
+    #[test]
+    fn a_suites_exclusions_apply_to_what_it_brings_in() {
+        let repo = Repo::new("suite-exclusions");
+        repo.publish("g:driver:1.0", &dep(&d("g:noise:1.0", "")));
+        repo.publish("g:noise:1.0", "");
+
+        let m = repo.manifest(
+            "[test.suites.it]\ntest-dir='it'\n[test.suites.it.dependencies]\n\
+             'g:driver'={version='1.0', exclusions=['g:noise']}",
+        );
+        let r = resolve(&m, &repo.fetcher(), 4).unwrap();
+        assert_eq!(names(&r), ["g:driver:1.0"]);
+    }
+
+    #[test]
+    fn a_suites_local_jar_is_on_that_suites_classpath_only() {
+        let repo = Repo::new("suite-local");
+        let root = repo.dir.join("project");
+        std::fs::create_dir_all(root.join("libs")).unwrap();
+        std::fs::write(root.join("libs/driver.jar"), b"driver").unwrap();
+        std::fs::write(root.join("libs/shared.jar"), b"shared").unwrap();
+        let text = "[project]\nname='app'\nversion='1.0.0'\n\
+                    [dev-dependencies]\nshared={path='libs/shared.jar'}\n\
+                    [test.suites.it]\ntest-dir='it'\n\
+                    [test.suites.it.dependencies]\n\
+                    driver={path='libs/driver.jar'}\nshared={path='libs/shared.jar'}\n\
+                    [test.suites.e2e]\ntest-dir='e2e'\n\
+                    [test.suites.e2e.dependencies]\ndriver={path='libs/driver.jar'}";
+        let m = Manifest::parse(text, &root.join("jrs.toml"), &root).unwrap();
+        let r = resolve(&m, &repo.fetcher(), 4).unwrap();
+
+        assert_eq!(r.local.len(), 2, "one entry per jar: {:?}", r.local);
+        let driver = r.local_jar("driver").unwrap();
+        assert_eq!(driver.classpath, Classpath::Suite);
+        assert_eq!(driver.suites, ["e2e", "it"], "both suites name it");
+        let shared = r.local_jar("shared").unwrap();
+        assert_eq!(shared.classpath, Classpath::Test);
+        assert!(
+            shared.suites.is_empty(),
+            "the default tests have it; a suite naming it again adds nothing"
+        );
+        assert!(driver.checksum.is_some() && driver.jar.is_some());
+
+        assert_eq!(jar_names(r.classpath(Classpath::Test)), ["shared.jar"]);
+        assert_eq!(
+            jar_names(r.suite_classpath("it")),
+            ["driver.jar", "shared.jar"]
+        );
+
+        let text = "[project]\nname='app'\nversion='1.0.0'\n\
+                    [dependencies]\nshared={path='libs/shared.jar'}\n\
+                    [test.suites.it]\ntest-dir='it'\n\
+                    [test.suites.it.dependencies]\nshared={path='libs/shared.jar'}";
+        let m = Manifest::parse(text, &root.join("jrs.toml"), &root).unwrap();
+        let r = resolve(&m, &repo.fetcher(), 4).unwrap();
+        assert_eq!(
+            r.local_jar("shared").unwrap().classpath,
+            Classpath::Compile,
+            "a jar the main sources have is on every suite's classpath already"
+        );
     }
 
     #[test]
